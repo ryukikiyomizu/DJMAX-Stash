@@ -1,16 +1,23 @@
 {
-  "_comment": "Copy to config.json next to djmax_stash.py. Every key is optional; the GUI Settings dialog writes the first two for you.",
-
-  "api_url": "https://djmax-stash-api.YOUR-SUBDOMAIN.workers.dev",
-  "token": "paste-the-APP_TOKEN-you-set-with-wrangler-secret-put",
-
-  "root_prefix": "djmax/",
+  "api_url": "https://fursekai.app",
+  "token": "",
+  "root_prefix": "",
   "dlc_dir": "By_DLC",
   "song_dir": "Songs",
   "chart_dirs": ["Chart and OGG", "Chart & OGG", "Chart+OGG", "Chart_OGG"],
-
-  "output_dir": "DJMAX Stash",
-  "workers": 4,
+  "output_dir": "",
+  "workers": 6,
   "verify_md5": true,
-  "resume": true
+  "resume": true,
+  "overwrite": false,
+  "open_after": false,
+  "missing_only": false,
+  "file_filter": "all",
+  "exclude_extensions": [],
+  "include_extensions": [],
+  "bandwidth_limit_kbps": 0,
+  "path_mode": "preserve",
+  "make_zip": false,
+  "ui_density": "compact",
+  "default_sort": "name_asc"
 }

@@ -1,0 +1,701 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DJMAX Stash</title>
+  <style>/*__INLINE_CSS__*/</style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Utility Toolbar -->
+    <header class="topbar">
+      <button id="btnToggleRail" class="icon-btn" title="Collapse / expand sidebar">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+          <rect x="2" y="2.5" width="12" height="11" rx="1.5"/>
+          <path d="M6 2.5v11"/>
+        </svg>
+      </button>
+
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8">
+            <rect x="2.5" y="2.5" width="11" height="11" rx="2"/>
+            <path d="M5.5 10.5L10.5 5.5M7 5.5h3.5V9"/>
+          </svg>
+        </span>
+        <span class="brand-title">DJMAX Stash</span>
+      </div>
+
+      <div class="conn-pill" id="connPill" title="Click to open Connection settings">
+        <span class="status-dot" id="connDot"></span>
+        <span id="connText">Not connected</span>
+      </div>
+
+      <div class="search-wrap">
+        <svg class="search-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+          <circle cx="7" cy="7" r="4.5"/>
+          <path d="M10.5 10.5L14 14"/>
+        </svg>
+        <input id="searchInput" class="search-input" type="text" placeholder="Filter DLCs, songs, folders..." spellcheck="false" />
+        <div class="search-hint">
+          <button id="searchClear" class="search-clear" title="Clear filter" aria-label="Clear filter">&times;</button>
+          <kbd>Ctrl F</kbd>
+        </div>
+      </div>
+
+      <div class="filter-pills" role="tablist" aria-label="Local status filter">
+        <button class="filter-pill active" data-filter="all">All</button>
+        <button class="filter-pill" data-filter="downloaded">On Disk</button>
+        <button class="filter-pill" data-filter="partial">Partial</button>
+        <button class="filter-pill" data-filter="missing">Missing</button>
+      </div>
+
+      <button id="btnQuickMissingOnly" class="toggle-chip" title="Skip files that already exist with matching size on disk">
+        <span class="chip-dot"></span>
+        <span>Missing Only</span>
+      </button>
+
+      <div class="topbar-spacer"></div>
+
+      <div class="topbar-actions">
+        <button id="btnSignIn" class="btn btn-primary" style="display:none;" title="Sign in with invited Cloudflare Access email">
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+            <rect x="3" y="7" width="10" height="7" rx="1.5"/>
+            <path d="M5 7V5a3 3 0 0 1 6 0v2"/>
+          </svg>
+          <span id="btnSignInLabel">Sign in</span>
+        </button>
+        <button id="btnRefresh" class="btn" title="Reconnect and rescan stash (F5)">
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+            <path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/>
+            <path d="M13.5 2.5v3h-3"/>
+          </svg>
+          Refresh
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Body: Left Sidebar Rail + View Stack -->
+    <div class="main-body">
+      <nav class="nav-rail" id="navRail" aria-label="Primary navigation">
+        <button class="nav-item active" data-view="browse" title="Stash Tree (Ctrl+1)">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+            <path d="M2.5 3.5h4.5l1.5 1.8h5v7.2h-11v-9z"/>
+          </svg>
+          <span class="nav-label">Stash Tree</span>
+          <span class="nav-count" id="navBadgeDlc"></span>
+        </button>
+
+        <button class="nav-item" data-view="catalog" title="All-Songs Flat Catalog (Ctrl+2)">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+            <path d="M6 12V4l7-1.5V10.5"/>
+            <circle cx="4.5" cy="12" r="1.7"/>
+            <circle cx="11.5" cy="10.5" r="1.7"/>
+          </svg>
+          <span class="nav-label">Songs Catalog</span>
+          <span class="nav-count" id="navBadgeSongs"></span>
+        </button>
+
+        <button class="nav-item" data-view="library" title="Local Library Audit (Ctrl+3)">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+            <rect x="2.5" y="3" width="11" height="10" rx="1.5"/>
+            <path d="M2.5 9.5h3.2l1 1.5h2.6l1-1.5h3.2"/>
+          </svg>
+          <span class="nav-label">Local Library</span>
+          <span class="nav-count warn" id="navBadgeIssues"></span>
+        </button>
+
+        <button class="nav-item" data-view="transfers" title="Transfer Queue &amp; Activity (Ctrl+4)">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+            <path d="M8 2.5v8.5M5 8l3 3 3-3M3 13.5h10"/>
+          </svg>
+          <span class="nav-label">Transfers</span>
+          <span class="nav-count" id="navBadgeQueue"></span>
+        </button>
+
+        <button class="nav-item" data-view="settings" title="Settings &amp; Connection (Ctrl+5)">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+            <circle cx="8" cy="8" r="2.3"/>
+            <path d="M8 2v1.6M8 12.4V14M2 8h1.6M12.4 8H14M3.8 3.8l1.1 1.1M11.1 11.1l1.1 1.1M12.2 3.8l-1.1 1.1M4.9 11.1l-1.1 1.1"/>
+          </svg>
+          <span class="nav-label">Settings</span>
+        </button>
+
+        <div class="nav-spacer"></div>
+        <div class="nav-foot">
+          <div>Ctrl+1..5 views</div>
+          <div>Alt+Left/Up nav</div>
+          <div>Right-click menu</div>
+        </div>
+      </nav>
+
+      <div class="view-stack">
+        <!-- VIEW 1: Stash Tree + Inspector -->
+        <section class="view-panel active" id="view-browse">
+          <main class="workspace" id="workspace">
+            <section class="tree-pane" id="treePane">
+              <div class="pane-subbar">
+                <div class="subbar-left">
+                  <button id="btnNavBack" class="icon-btn" disabled title="Back (Alt+Left)">
+                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M10 3.5L5.5 8 10 12.5"/></svg>
+                  </button>
+                  <button id="btnNavFwd" class="icon-btn" disabled title="Forward (Alt+Right)">
+                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M6 3.5L10.5 8 6 12.5"/></svg>
+                  </button>
+                  <button id="btnNavUp" class="icon-btn" disabled title="Parent node (Alt+Up)">
+                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3.5 10L8 5.5 12.5 10"/></svg>
+                  </button>
+                  <div class="breadcrumbs" id="breadcrumbs"></div>
+                </div>
+                <div class="subbar-right">
+                  <select id="selTreeSort" class="select-sm" title="Sort tree items">
+                    <option value="name_asc">Name A–Z</option>
+                    <option value="name_desc">Name Z–A</option>
+                    <option value="status">Local Status</option>
+                    <option value="size_desc">Largest First</option>
+                  </select>
+                  <button id="btnSelectVisible" class="btn btn-ghost" title="Check all visible DLCs (Ctrl+A)">Select All</button>
+                  <button id="btnClearChecks" class="btn btn-ghost" title="Uncheck all items">Clear</button>
+                  <button id="btnCollapseAll" class="btn btn-ghost" title="Collapse all expanded nodes">Collapse</button>
+                </div>
+              </div>
+
+              <div class="tree-columns">
+                <div>Name</div>
+                <div>Local</div>
+                <div>Type / Chart</div>
+                <div class="col-right">Size</div>
+              </div>
+
+              <div class="tree-scroll" id="treeScroll" tabindex="0">
+                <div class="tree-empty" id="treeEmpty">
+                  <div>Not connected to stash</div>
+                  <div class="tree-empty-sub">Click <strong>Sign in</strong> or open <strong>Settings</strong> to configure your connection.</div>
+                </div>
+                <div id="treeRows"></div>
+              </div>
+            </section>
+
+            <div class="resizer-v" id="paneResizer" title="Drag to resize panels"></div>
+
+            <aside class="inspector-pane">
+              <div class="inspector-header">
+                <div class="inspector-top-row">
+                  <div>
+                    <div class="inspector-kind" id="inspKind">INSPECTOR</div>
+                    <div class="inspector-title" id="inspTitle">Select a DLC, song, or folder</div>
+                  </div>
+                  <button id="btnRevealLocal" class="btn" disabled title="Open this folder in Windows Explorer">
+                    Open Local
+                  </button>
+                </div>
+                <div class="inspector-path" id="inspPath">&mdash;</div>
+                <div class="inspector-meta-row">
+                  <div class="inspector-meta-left">
+                    <span class="badge badge-missing" id="inspBadge">MISSING</span>
+                    <span id="inspDetail">Click any row in the tree to inspect files</span>
+                  </div>
+                  <button id="btnDownloadInspFiles" class="btn btn-ghost" style="display:none;">
+                    Download Checked Files
+                  </button>
+                </div>
+              </div>
+
+              <div class="inspector-files-wrap">
+                <div class="inspector-files-bar">
+                  <span id="inspFilesHeader">Contents</span>
+                  <span id="inspFilesTotal"></span>
+                </div>
+                <div class="inspector-files-list" id="inspFilesList">
+                  <div class="insp-empty">No item focused</div>
+                </div>
+              </div>
+
+              <div class="actions-card">
+                <div class="actions-section-title">
+                  <span>Download Selection</span>
+                  <span class="selection-summary" id="selectionSummary">Nothing selected</span>
+                </div>
+
+                <div class="actions-grid">
+                  <div class="actions-row-top">
+                    <button id="actSongs" class="btn btn-primary" style="height:31px;" title="Download Chart and OGG folders for checked/focused songs or DLCs (excludes MV)">
+                      Download Songs (Chart + OGG)
+                    </button>
+                    <button id="actSyncMissing" class="btn" style="height:31px;" title="Download only missing/partial files for current selection">
+                      Sync Missing
+                    </button>
+                  </div>
+                  <button id="actAssets" class="btn" title="Download Gears, Other Assets, and non-song folders for checked/focused DLCs">
+                    Download Assets
+                  </button>
+                  <button id="actDlc" class="btn" title="Download entire DLC folders (Assets + Songs + MV)">
+                    Full DLC (All)
+                  </button>
+                  <button id="actSongsMv" class="btn" title="Download entire song folders including MV videos">
+                    Songs + MV
+                  </button>
+                  <button id="actFolder" class="btn" title="Download checked or focused folder prefix">
+                    Selected Folder
+                  </button>
+                </div>
+
+                <div class="actions-section-title" style="margin-top:2px;">
+                  <span>Save Destination</span>
+                  <span>Workers</span>
+                </div>
+                <div class="dest-row">
+                  <input id="inpOutputDir" class="text-input" type="text" placeholder="Save folder" spellcheck="false" />
+                  <button id="btnBrowseDir" class="btn" title="Choose save folder">Browse</button>
+                  <button id="btnOpenDir" class="btn" title="Open save root in Explorer">Open</button>
+                  <select id="selWorkers" class="select-input" title="Parallel download workers">
+                    <option value="1">1x</option>
+                    <option value="2">2x</option>
+                    <option value="4">4x</option>
+                    <option value="6">6x</option>
+                    <option value="8">8x</option>
+                    <option value="10">10x</option>
+                    <option value="12">12x</option>
+                    <option value="16">16x</option>
+                  </select>
+                </div>
+              </div>
+            </aside>
+          </main>
+        </section>
+
+        <!-- VIEW 2: All-Songs Flat Catalog -->
+        <section class="view-panel" id="view-catalog">
+          <div class="view-header">
+            <div class="view-header-left">
+              <span class="view-title">Songs Catalog</span>
+              <span class="view-sub" id="catSummary">0 songs indexed</span>
+              <select id="selCatDlc" class="select-sm" title="Filter by DLC">
+                <option value="">All DLCs</option>
+              </select>
+            </div>
+            <div class="view-header-right">
+              <button id="btnLoadAllSongs" class="btn">Index All DLC Songs</button>
+              <button id="btnCatClear" class="btn btn-ghost">Clear Checks</button>
+              <button id="btnCatDownloadMissing" class="btn">Sync Missing</button>
+              <button id="btnCatDownloadMv" class="btn">Songs + MV</button>
+              <button id="btnCatDownload" class="btn btn-primary">Download Checked</button>
+            </div>
+          </div>
+          <div class="catalog-columns">
+            <div><span class="chk" id="catSelectAllChk" title="Check all visible songs"></span></div>
+            <div><button class="cat-sort-btn" data-catsort="title">Song Title</button></div>
+            <div><button class="cat-sort-btn" data-catsort="dlc">DLC</button></div>
+            <div><button class="cat-sort-btn" data-catsort="status">Local</button></div>
+            <div>Chart Folder</div>
+            <div>Extras</div>
+          </div>
+          <div class="tree-scroll" id="catRows">
+            <div class="tree-empty">
+              <div>No songs indexed yet</div>
+              <div class="tree-empty-sub">Click <strong>Index All DLC Songs</strong> to populate the flat song catalog across every DLC.</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 3: Local Library Audit -->
+        <section class="view-panel" id="view-library">
+          <div class="view-header">
+            <div class="view-header-left">
+              <span class="view-title">Local Library Audit</span>
+              <span class="view-sub" id="libRootPath">—</span>
+            </div>
+            <div class="view-header-right">
+              <button id="btnLibOpenDir" class="btn">Open Save Folder</button>
+              <button id="btnLibRescan" class="btn btn-primary">Rescan Disk</button>
+            </div>
+          </div>
+
+          <div class="page-scroll">
+            <div class="stat-grid">
+              <div class="stat-card">
+                <div class="stat-label">Files on Disk</div>
+                <div class="stat-value" id="statFiles">0</div>
+                <div class="stat-foot" id="statFilesFoot">Ready</div>
+              </div>
+              <div class="stat-card">
+                <div class="stat-label">Local Disk Size</div>
+                <div class="stat-value" id="statBytes">0 B</div>
+                <div class="stat-foot">Excludes .part files</div>
+              </div>
+              <div class="stat-card">
+                <div class="stat-label">DLC Completion</div>
+                <div class="stat-value" id="statDlcs">0 / 0</div>
+                <div class="stat-foot" id="statDlcsFoot">0 partial · 0 missing</div>
+              </div>
+              <div class="stat-card">
+                <div class="stat-label">Partials &amp; Warnings</div>
+                <div class="stat-value" id="statIssues">0</div>
+                <div class="stat-foot" id="statIssuesFoot">0 .part · 0 chart warnings</div>
+              </div>
+            </div>
+
+            <div class="audit-split">
+              <div class="panel-card">
+                <div class="panel-card-head">
+                  <span>DLC Disk Status</span>
+                  <span id="auditDlcCount">0 DLCs</span>
+                </div>
+                <div id="auditDlcList">
+                  <div class="insp-empty">Connect to compare local files against stash DLCs.</div>
+                </div>
+              </div>
+
+              <div>
+                <div class="panel-card">
+                  <div class="panel-card-head">
+                    <span>Incomplete .part Files</span>
+                    <button id="btnCleanAllParts" class="btn btn-sm btn-danger" disabled>Clean All .part</button>
+                  </div>
+                  <div id="auditPartList">
+                    <div class="insp-empty">No .part files found</div>
+                  </div>
+                </div>
+
+                <div class="panel-card">
+                  <div class="panel-card-head">
+                    <span>Chart Folder Integrity</span>
+                    <span id="auditIssueCount">0</span>
+                  </div>
+                  <div id="auditIssueList">
+                    <div class="insp-empty">No incomplete chart folders detected</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 4: Transfer Queue & Activity -->
+        <section class="view-panel" id="view-transfers">
+          <div class="view-header">
+            <div class="view-header-left">
+              <span class="view-title">Transfers &amp; Queue</span>
+              <span class="view-sub" id="xferViewSub">Idle</span>
+            </div>
+            <div class="view-header-right">
+              <button id="btnClearQueue" class="btn" disabled>Clear Queue</button>
+              <button id="btnXferCancel" class="btn btn-danger" disabled>Cancel Active</button>
+            </div>
+          </div>
+
+          <div class="page-scroll">
+            <div class="xfer-active-card">
+              <div class="actions-section-title" style="margin-bottom:6px;">
+                <span id="xferCardTitle">Active Transfer</span>
+                <span id="xferCardMeta" class="selection-summary">Idle</span>
+              </div>
+              <div class="progress-track">
+                <div class="progress-fill" id="xferBar"></div>
+              </div>
+              <div id="xferCardDetail" style="margin-top:8px;font-family:var(--font-mono);font-size:11.5px;color:var(--fg-secondary);">
+                No active transfer. Enqueue multiple jobs and they will run sequentially.
+              </div>
+              <div class="active-workers-list" id="activeWorkers"></div>
+            </div>
+
+            <div class="panel-card">
+              <div class="panel-card-head">
+                <span>Pending Queue</span>
+                <span id="queueCountLabel">0 queued</span>
+              </div>
+              <div id="queueList">
+                <div class="insp-empty">Queue is empty</div>
+              </div>
+            </div>
+
+            <div class="panel-card">
+              <div class="panel-card-head">
+                <span>Completed &amp; Recent Jobs</span>
+                <span id="historyCountLabel">0 jobs</span>
+              </div>
+              <div id="historyList">
+                <div class="insp-empty">No completed transfers this session</div>
+              </div>
+            </div>
+
+            <div class="panel-card">
+              <div class="panel-card-head">
+                <span>Activity Log</span>
+                <div style="display:flex;gap:6px;align-items:center;">
+                  <select id="selLogFilter" class="select-sm">
+                    <option value="all">All Events</option>
+                    <option value="warn">Warnings &amp; Errors</option>
+                  </select>
+                  <button id="btnClearLog" class="btn btn-ghost">Clear</button>
+                </div>
+              </div>
+              <div class="log-list" id="logList"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 5: Settings -->
+        <section class="view-panel" id="view-settings">
+          <div class="view-header">
+            <div class="view-header-left">
+              <span class="view-title">Settings</span>
+              <span class="view-sub" id="settingsSourcePath">Defaults</span>
+            </div>
+            <div class="view-header-right">
+              <button id="btnSettingsSave" class="btn btn-primary">Save Settings</button>
+            </div>
+          </div>
+
+          <div class="page-scroll">
+            <div class="settings-wrap">
+              <!-- Card 1: Connection & Layout -->
+              <div class="panel-card">
+                <div class="panel-card-head">
+                  <span>Connection &amp; Bucket Layout</span>
+                  <button id="btnSettingsDetect" class="btn btn-sm">Detect Layout</button>
+                </div>
+                <div class="panel-card-body form-grid">
+                  <div class="form-row">
+                    <label class="field-label" for="inpApiUrl">API URL</label>
+                    <input id="inpApiUrl" class="text-input" type="text" placeholder="https://fursekai.app" spellcheck="false" />
+                  </div>
+                  <div class="form-row" id="rowToken">
+                    <label class="field-label" for="inpToken">App Token (Self-Hosted)</label>
+                    <input id="inpToken" class="text-input" type="password" placeholder="APP_TOKEN" spellcheck="false" />
+                  </div>
+                  <div class="form-row-inline">
+                    <div class="form-row">
+                      <label class="field-label" for="inpRootPrefix">Root Prefix</label>
+                      <input id="inpRootPrefix" class="text-input" type="text" placeholder="djmax/ or empty" spellcheck="false" />
+                    </div>
+                    <div class="form-row">
+                      <label class="field-label" for="inpDlcDir">DLC Folder</label>
+                      <input id="inpDlcDir" class="text-input" type="text" placeholder="By_DLC" spellcheck="false" />
+                    </div>
+                  </div>
+                  <div class="form-row">
+                    <label class="field-label" for="inpSongDir">Song Container Folder</label>
+                    <input id="inpSongDir" class="text-input" type="text" placeholder="Songs" spellcheck="false" />
+                  </div>
+                  <div class="field-hint" id="connAuthNote">
+                    For fursekai.app, sign in with an invited email via Cloudflare Zero Trust (one-time PIN).
+                  </div>
+                  <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px;">
+                    <button id="btnSettingsSignIn" class="btn" style="display:none;">Sign in with Access</button>
+                    <button id="btnSettingsConnect" class="btn btn-primary">Test &amp; Connect</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Card 2: Folder Structure & Destination -->
+              <div class="panel-card">
+                <div class="panel-card-head">
+                  <span>Save Folder &amp; Path Mapping</span>
+                  <button id="btnSettingsOpenDir" class="btn btn-sm">Open Folder</button>
+                </div>
+                <div class="panel-card-body form-grid">
+                  <div class="form-row">
+                    <label class="field-label" for="inpSettingsOutput">Save Root Directory</label>
+                    <div style="display:flex;gap:6px;">
+                      <input id="inpSettingsOutput" class="text-input" type="text" spellcheck="false" />
+                      <button id="btnSettingsBrowse" class="btn">Browse</button>
+                    </div>
+                  </div>
+
+                  <div class="form-row">
+                    <label class="field-label" for="selPathMode">Folder Structure Mode</label>
+                    <select id="selPathMode" class="select-input" style="width:100%;">
+                      <option value="preserve">Preserve Bucket Layout (By_DLC/&lt;DLC&gt;/Songs/&lt;Song&gt;/Chart and OGG/...)</option>
+                      <option value="dlc_root">DLC at Root (&lt;DLC&gt;/Songs/&lt;Song&gt;/Chart and OGG/...)</option>
+                      <option value="flat_songs">Flatten Song Folders (&lt;DLC&gt;/&lt;Song&gt;/...)</option>
+                      <option value="flat_all_songs">All Songs Flat at Root (&lt;Song&gt;/...)</option>
+                    </select>
+                  </div>
+
+                  <div class="form-row">
+                    <span class="field-label">Example Output Path</span>
+                    <div class="path-preview" id="pathModePreview">
+                      By_DLC/Arcaea/Songs/Halcyon [222]/Chart and OGG/halcyon.ogg
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Card 3: Download Rules & File Filters -->
+              <div class="panel-card">
+                <div class="panel-card-head">
+                  <span>Download Rules &amp; File Filters</span>
+                </div>
+                <div class="panel-card-body form-grid">
+                  <div class="form-row">
+                    <label class="field-label" for="selFileFilter">File-Type Preset</label>
+                    <select id="selFileFilter" class="select-input" style="width:100%;">
+                      <option value="all">All Files (no extension filter)</option>
+                      <option value="charts_audio">Charts &amp; Audio (.ogg, .wav, .mp3, .flac, .pt)</option>
+                      <option value="charts_only">Charts Only (.pt)</option>
+                      <option value="audio_only">Keysounds / Audio Only (.ogg, .wav, .mp3, .flac)</option>
+                      <option value="videos_only">Music Videos Only (.mp4, .webm, .bik)</option>
+                      <option value="custom">Custom Included Extensions</option>
+                    </select>
+                  </div>
+
+                  <div class="form-row" id="rowIncludeExt" style="display:none;">
+                    <label class="field-label" for="inpIncludeExt">Include Extensions (comma-separated)</label>
+                    <input id="inpIncludeExt" class="text-input" type="text" placeholder="ogg, pt" spellcheck="false" />
+                  </div>
+
+                  <div class="form-row">
+                    <label class="field-label" for="inpExcludeExt">Exclude Extensions (comma-separated)</label>
+                    <input id="inpExcludeExt" class="text-input" type="text" placeholder="e.g. mp4, bik" spellcheck="false" />
+                  </div>
+
+                  <label class="switch-row">
+                    <div>
+                      <div class="opt-title">Download Missing / Partial Only</div>
+                      <div class="opt-desc">Pre-skip files already on disk with matching byte size</div>
+                    </div>
+                    <input type="checkbox" id="optMissingOnly" />
+                  </label>
+
+                  <label class="switch-row">
+                    <div>
+                      <div class="opt-title">Export ZIP Archive</div>
+                      <div class="opt-desc">Bundle completed transfer into a .zip in the save directory</div>
+                    </div>
+                    <input type="checkbox" id="optMakeZip" />
+                  </label>
+
+                  <label class="switch-row">
+                    <div>
+                      <div class="opt-title">Verify MD5 Checksums</div>
+                      <div class="opt-desc">Compare finished files against R2 ETags</div>
+                    </div>
+                    <input type="checkbox" id="optVerifyMd5" checked />
+                  </label>
+
+                  <label class="switch-row">
+                    <div>
+                      <div class="opt-title">Resume Partial Downloads</div>
+                      <div class="opt-desc">Continue .part files via HTTP 206 byte ranges</div>
+                    </div>
+                    <input type="checkbox" id="optResume" checked />
+                  </label>
+
+                  <label class="switch-row">
+                    <div>
+                      <div class="opt-title">Re-download Existing Files</div>
+                      <div class="opt-desc">Overwrite complete local files instead of skipping</div>
+                    </div>
+                    <input type="checkbox" id="optOverwrite" />
+                  </label>
+
+                  <label class="switch-row">
+                    <div>
+                      <div class="opt-title">Open Folder When Finished</div>
+                      <div class="opt-desc">Open save directory in Explorer after transfer completes</div>
+                    </div>
+                    <input type="checkbox" id="optOpenAfter" />
+                  </label>
+                </div>
+              </div>
+
+              <!-- Card 4: Network & Interface -->
+              <div class="panel-card">
+                <div class="panel-card-head">
+                  <span>Performance &amp; Interface</span>
+                </div>
+                <div class="panel-card-body form-grid">
+                  <div class="form-row-inline">
+                    <div class="form-row">
+                      <label class="field-label" for="selSettingsWorkers">Parallel Workers</label>
+                      <select id="selSettingsWorkers" class="select-input" style="width:100%;">
+                        <option value="1">1 worker</option>
+                        <option value="2">2 workers</option>
+                        <option value="4">4 workers</option>
+                        <option value="6">6 workers</option>
+                        <option value="8">8 workers</option>
+                        <option value="10">10 workers</option>
+                        <option value="12">12 workers</option>
+                        <option value="16">16 workers</option>
+                      </select>
+                    </div>
+                    <div class="form-row">
+                      <label class="field-label" for="selBandwidth">Bandwidth Speed Limit</label>
+                      <select id="selBandwidth" class="select-input" style="width:100%;">
+                        <option value="0">Unlimited</option>
+                        <option value="1024">1 MB/s (1024 KB/s)</option>
+                        <option value="2048">2 MB/s (2048 KB/s)</option>
+                        <option value="5120">5 MB/s (5120 KB/s)</option>
+                        <option value="10240">10 MB/s (10240 KB/s)</option>
+                        <option value="25600">25 MB/s (25600 KB/s)</option>
+                        <option value="custom">Custom KB/s...</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div class="form-row" id="rowCustomBw" style="display:none;">
+                    <label class="field-label" for="inpBandwidthKbps">Custom Speed Limit (KB/s, 0 = Unlimited)</label>
+                    <input id="inpBandwidthKbps" class="text-input" type="number" min="0" step="128" />
+                  </div>
+
+                  <div class="form-row-inline">
+                    <div class="form-row">
+                      <label class="field-label" for="selDensity">UI Row Density</label>
+                      <select id="selDensity" class="select-input" style="width:100%;">
+                        <option value="compact">Compact (28px rows)</option>
+                        <option value="comfortable">Comfortable (34px rows)</option>
+                      </select>
+                    </div>
+                    <div class="form-row">
+                      <label class="field-label" for="selDefaultSort">Default Tree Sort</label>
+                      <select id="selDefaultSort" class="select-input" style="width:100%;">
+                        <option value="name_asc">Name A–Z</option>
+                        <option value="name_desc">Name Z–A</option>
+                        <option value="status">Local Status</option>
+                        <option value="size_desc">Largest First</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <!-- Compact Always-Visible Bottom Status & Mini-Transfer Strip -->
+    <footer class="bottom-strip">
+      <button id="btnMiniProgress" class="mini-progress-btn" title="Open Transfers &amp; Queue (Ctrl+4)">
+        <span class="mini-headline" id="miniHeadline">Idle</span>
+        <div class="mini-track">
+          <div class="progress-fill" id="miniBar"></div>
+        </div>
+        <span class="mini-metrics" id="miniMetrics">Ready</span>
+      </button>
+
+      <div class="active-opts-pills" id="activeOptsPills"></div>
+
+      <button id="btnCancel" class="btn btn-sm btn-danger" disabled title="Cancel active transfer or scan (Esc)">
+        Cancel <kbd style="background:transparent;border-color:currentColor;color:inherit;">Esc</kbd>
+      </button>
+    </footer>
+  </div>
+
+  <!-- Right-click Dark Context Menu -->
+  <div class="ctx-menu" id="ctxMenu" role="menu">
+    <button class="ctx-item" data-ctx="songs"><span>Download Songs (Chart + OGG)</span></button>
+    <button class="ctx-item" data-ctx="songs_mv"><span>Download Songs + MV</span></button>
+    <button class="ctx-item" data-ctx="sync_missing"><span>Sync Missing Only</span></button>
+    <button class="ctx-item" data-ctx="dlc"><span>Download Full DLC</span></button>
+    <div class="ctx-sep"></div>
+    <button class="ctx-item" data-ctx="open_local"><span>Open Local Folder</span></button>
+    <button class="ctx-item" data-ctx="copy_prefix"><span>Copy Bucket Prefix</span></button>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <script>/*__INLINE_JS__*/</script>
+</body>
+</html>
