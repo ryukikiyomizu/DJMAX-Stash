@@ -496,114 +496,174 @@ async fn download_one<F: Fn(DownloadEvent)>(
         state.bytes_done.fetch_add(offset, Ordering::Relaxed);
     }
 
-    let mut resp = api.open_object(&item.key, offset).await?;
-    let mut status = resp.status();
-
-    if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
-        return Err(StashError::Auth(auth_message(status, b"")));
-    }
-    if status == StatusCode::NOT_FOUND {
-        return Err(StashError::NotFound(format!(
-            "{} vanished from the bucket",
-            item.key
-        )));
-    }
-    if status == StatusCode::RANGE_NOT_SATISFIABLE && offset > 0 {
-        state.bytes_done.fetch_sub(offset, Ordering::Relaxed);
-        offset = 0;
-        let _ = tokio::fs::remove_file(&part_lp).await;
-        resp = api.open_object(&item.key, 0).await?;
-        status = resp.status();
-    }
-    if offset > 0 && status != StatusCode::PARTIAL_CONTENT {
-        state.bytes_done.fetch_sub(offset, Ordering::Relaxed);
-        offset = 0;
-        let _ = tokio::fs::remove_file(&part_lp).await;
-    }
-    if status != StatusCode::OK && status != StatusCode::PARTIAL_CONTENT {
-        let body = resp.bytes().await.unwrap_or_default();
-        return Err(StashError::Other(format!(
-            "HTTP {}: {}",
-            status.as_u16(),
-            brief_body(&body)
-        )));
-    }
-
-    let remote_size = extract_total_size(resp.headers(), item.size);
-
-    // If resuming from an existing `.part` file and verify_md5 is enabled, feed the prefix into Md5 first!
+    // Stream-hash any existing `.part` prefix in 256 KB chunks so large .mp4s don't spike RAM.
     let mut hasher = if opts.verify_md5 {
-        let mut h = Md5::new();
         if offset > 0 {
-            if let Ok(existing_bytes) = tokio::fs::read(&part_lp).await {
-                h.update(&existing_bytes);
-            } else {
-                // Fallback: skip md5 check if prefix couldn't be read
-                offset = 0;
+            let part_clone = part_lp.clone();
+            match tokio::task::spawn_blocking(move || hash_file_prefix(&part_clone)).await {
+                Ok(Ok(h)) => Some(h),
+                _ => {
+                    state.bytes_done.fetch_sub(offset, Ordering::Relaxed);
+                    offset = 0;
+                    let _ = tokio::fs::remove_file(&part_lp).await;
+                    Some(Md5::new())
+                }
             }
+        } else {
+            Some(Md5::new())
         }
-        Some(h)
     } else {
         None
     };
 
-    let mut file = if offset > 0 {
-        tokio::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&part_lp)
-            .await?
-    } else {
-        tokio::fs::File::create(&part_lp).await?
-    };
-
-    let mut stream = resp.bytes_stream();
     let mut written = offset;
+    let mut remote_size = item.size;
+    let max_stream_retries = api.config.retries.max(3);
+    let mut attempt = 0usize;
 
     loop {
-        tokio::select! {
-            biased;
-            _ = cancel.cancelled() => {
-                let _ = file.flush().await;
-                return Err(StashError::Cancelled);
+        let mut resp = api.open_object(&item.key, written).await?;
+        let mut status = resp.status();
+
+        if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+            return Err(StashError::Auth(auth_message(status, b"")));
+        }
+        if status == StatusCode::NOT_FOUND {
+            return Err(StashError::NotFound(format!(
+                "{} vanished from the bucket",
+                item.key
+            )));
+        }
+        if status == StatusCode::RANGE_NOT_SATISFIABLE && written > 0 {
+            state.bytes_done.fetch_sub(written, Ordering::Relaxed);
+            written = 0;
+            let _ = tokio::fs::remove_file(&part_lp).await;
+            if let Some(ref mut h) = hasher {
+                *h = Md5::new();
             }
-            next = stream.next() => {
-                match next {
-                    Some(Ok(chunk)) => {
-                        let len = chunk.len() as u64;
-                        if let Some(lim) = limiter {
-                            if let Err(err) = lim.acquire(len, cancel).await {
-                                let _ = file.flush().await;
-                                return Err(err);
+            resp = api.open_object(&item.key, 0).await?;
+            status = resp.status();
+        }
+        if written > 0 && status != StatusCode::PARTIAL_CONTENT {
+            state.bytes_done.fetch_sub(written, Ordering::Relaxed);
+            written = 0;
+            let _ = tokio::fs::remove_file(&part_lp).await;
+            if let Some(ref mut h) = hasher {
+                *h = Md5::new();
+            }
+        }
+        if status != StatusCode::OK && status != StatusCode::PARTIAL_CONTENT {
+            let body = resp.bytes().await.unwrap_or_default();
+            return Err(StashError::Other(format!(
+                "HTTP {}: {}",
+                status.as_u16(),
+                brief_body(&body)
+            )));
+        }
+
+        let header_total = extract_total_size(resp.headers(), item.size);
+        if header_total > 0 {
+            remote_size = header_total;
+        }
+
+        let mut file = if written > 0 {
+            tokio::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&part_lp)
+                .await?
+        } else {
+            tokio::fs::File::create(&part_lp).await?
+        };
+
+        let mut stream = resp.bytes_stream();
+        let mut stream_err: Option<String> = None;
+
+        loop {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {
+                    let _ = file.flush().await;
+                    return Err(StashError::Cancelled);
+                }
+                next = stream.next() => {
+                    match next {
+                        Some(Ok(chunk)) => {
+                            let len = chunk.len() as u64;
+                            if let Some(lim) = limiter {
+                                if let Err(err) = lim.acquire(len, cancel).await {
+                                    let _ = file.flush().await;
+                                    return Err(err);
+                                }
                             }
+                            file.write_all(&chunk).await?;
+                            written += len;
+                            if let Some(ref mut h) = hasher {
+                                h.update(&chunk);
+                            }
+                            state.bytes_done.fetch_add(len, Ordering::Relaxed);
+                            state.maybe_emit(false, on_event);
                         }
-                        file.write_all(&chunk).await?;
-                        written += len;
-                        if let Some(ref mut h) = hasher {
-                            h.update(&chunk);
+                        Some(Err(err)) => {
+                            let _ = file.flush().await;
+                            stream_err = Some(format!("Stream interrupted: {err}"));
+                            break;
                         }
-                        state.bytes_done.fetch_add(len, Ordering::Relaxed);
-                        state.maybe_emit(false, on_event);
+                        None => break,
                     }
-                    Some(Err(err)) => {
-                        let _ = file.flush().await;
-                        return Err(StashError::Network(format!("Stream interrupted: {err}")));
-                    }
-                    None => break,
                 }
             }
         }
+
+        file.flush().await?;
+        drop(file);
+
+        let fh_size = tokio::fs::metadata(&part_lp).await?.len();
+        written = fh_size;
+
+        let incomplete = remote_size > 0 && fh_size < remote_size;
+        if let Some(err_msg) = stream_err {
+            if attempt < max_stream_retries && (opts.resume || fh_size == 0) {
+                attempt += 1;
+                let delay = Duration::from_secs_f64((0.5 * 2f64.powi((attempt - 1) as i32)).min(8.0));
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err(StashError::Cancelled),
+                    _ = tokio::time::sleep(delay) => {}
+                }
+                continue;
+            }
+            return Err(StashError::Network(err_msg));
+        }
+
+        if incomplete {
+            if attempt < max_stream_retries && opts.resume {
+                attempt += 1;
+                let delay = Duration::from_secs_f64((0.5 * 2f64.powi((attempt - 1) as i32)).min(8.0));
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err(StashError::Cancelled),
+                    _ = tokio::time::sleep(delay) => {}
+                }
+                continue;
+            }
+            let _ = tokio::fs::remove_file(&part_lp).await;
+            return Err(StashError::Network(format!(
+                "Incomplete download ({fh_size} of {remote_size} bytes)"
+            )));
+        }
+
+        if remote_size > 0 && fh_size != remote_size {
+            let _ = tokio::fs::remove_file(&part_lp).await;
+            return Err(StashError::Network(format!(
+                "Incomplete download ({fh_size} of {remote_size} bytes)"
+            )));
+        }
+
+        break;
     }
-    file.flush().await?;
-    drop(file);
 
     let fh_size = tokio::fs::metadata(&part_lp).await?.len();
-    if remote_size > 0 && fh_size != remote_size {
-        let _ = tokio::fs::remove_file(&part_lp).await;
-        return Err(StashError::Network(format!(
-            "Incomplete download ({fh_size} of {remote_size} bytes)"
-        )));
-    }
 
     if let Some(h) = hasher {
         let clean_etag = item.etag.trim_matches('"');
@@ -623,6 +683,20 @@ async fn download_one<F: Fn(DownloadEvent)>(
     }
     tokio::fs::rename(&part_lp, &dest_lp).await?;
     Ok((written.max(fh_size), false))
+}
+
+fn hash_file_prefix(path: &Path) -> std::io::Result<Md5> {
+    let mut f = std::fs::File::open(path)?;
+    let mut hasher = Md5::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher)
 }
 
 fn extract_total_size(headers: &reqwest::header::HeaderMap, fallback: u64) -> u64 {

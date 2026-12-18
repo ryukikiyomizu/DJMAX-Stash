@@ -112,11 +112,13 @@ impl StashApi {
 
         let timeout = Duration::from_secs_f64(cfg.timeout.max(5.0));
 
-        // Do not auto-follow cross-origin redirects with auth headers attached
+        // Do not auto-follow cross-origin redirects with auth headers attached.
+        // Use read_timeout (idle per-read) rather than total request timeout so large .mp4 streams don't abort at 45s.
         let client = Client::builder()
             .user_agent(USER_AGENT)
-            .timeout(timeout)
+            .read_timeout(timeout)
             .connect_timeout(Duration::from_secs(15))
+            .tcp_keepalive(Duration::from_secs(30))
             .pool_idle_timeout(Duration::from_secs(60))
             .pool_max_idle_per_host(16)
             .redirect(reqwest::redirect::Policy::none())
@@ -125,8 +127,9 @@ impl StashApi {
 
         let foreign_client = Client::builder()
             .user_agent(USER_AGENT)
-            .timeout(timeout)
+            .read_timeout(timeout)
             .connect_timeout(Duration::from_secs(15))
+            .tcp_keepalive(Duration::from_secs(30))
             .redirect(reqwest::redirect::Policy::limited(4))
             .build()
             .map_err(|e| StashError::Network(format!("Failed to build redirect client: {e}")))?;
