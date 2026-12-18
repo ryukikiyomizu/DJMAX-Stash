@@ -1,37 +1,33 @@
 /**
  * DJMAX Stash - Cloudflare Worker API
  * -----------------------------------
- * Sits in front of an R2 bucket.  Friends authenticate with an app token and can
- * do exactly two things: LIST objects under ALLOWED_PREFIX and DOWNLOAD them.
- * They never see R2 keys, and delete/write is off unless you explicitly enable
- * it with the ALLOW_DELETE variable.
+ * Sits in front of an R2 bucket. Cloudflare Access authenticates each invited
+ * person; this Worker accepts only the signed-in identity and allows reads.
  *
  * Deploy:  see worker/wrangler.toml.example and the README.
  * Runtime: Workers (ES modules), needs an R2 binding named BUCKET.
  *
  * Environment / vars
  *   BUCKET            (R2 binding)  required
- *   APP_TOKEN         (secret)      required - what the GUI sends
+ *   REQUIRE_ACCESS    (var)         set "true" for this shared deployment
  *   ALLOWED_PREFIX    (var)         default "djmax/" - nothing outside this is reachable
- *   PUBLIC_PREFIXES   (var)         optional comma list of extra read-only prefixes
- *   ALLOW_DELETE      (var)         default "false"
- *   ALLOWED_ORIGINS   (var)         default "*"
  *   APP_VERSION       (var)         default "1.0.0"
  */
 
 const JSON_HEADERS = {
   "Content-Type": "application/json; charset=utf-8",
-  "Cache-Control": "no-store",
+  "Cache-Control": "private, no-store",
   "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
 };
 
 const DEFAULTS = {
   allowedPrefix: "djmax/",
-  allowDelete: false,
-  allowedOrigins: "*",
   version: "1.0.0",
   maxLimit: 1000,
   statsMaxObjects: 20000,
+  searchMaxPages: 80,
+  searchMaxResults: 200,
 };
 
 // ---------------------------------------------------------------------------
@@ -61,31 +57,31 @@ function configOf(env) {
     ? String(env.ALLOWED_PREFIX)
     : DEFAULTS.allowedPrefix;
   const prefixes = [normalisePrefix(rawPrefix)];
-  if (env.PUBLIC_PREFIXES) {
-    for (const piece of String(env.PUBLIC_PREFIXES).split(",")) {
-      const p = normalisePrefix(piece);
-      if (p && !prefixes.includes(p)) prefixes.push(p);
-    }
-  }
+  const configuredMax = Number(env.MAX_LIST_LIMIT);
+  const configuredStatsMax = Number(env.STATS_MAX_OBJECTS);
   return {
     prefixes,
     primaryPrefix: prefixes[0],
-    allowDelete: String(env.ALLOW_DELETE ?? "").toLowerCase() === "true",
-    allowedOrigins: env.ALLOWED_ORIGINS || DEFAULTS.allowedOrigins,
+    requireAccess: String(env.REQUIRE_ACCESS ?? "").toLowerCase() === "true",
     version: env.APP_VERSION || DEFAULTS.version,
-    maxLimit: Number(env.MAX_LIST_LIMIT) > 0 ? Number(env.MAX_LIST_LIMIT) : DEFAULTS.maxLimit,
-    statsMaxObjects:
-      Number(env.STATS_MAX_OBJECTS) > 0 ? Number(env.STATS_MAX_OBJECTS) : DEFAULTS.statsMaxObjects,
+    maxLimit: Number.isFinite(configuredMax) && configuredMax > 0
+      ? Math.min(configuredMax, DEFAULTS.maxLimit) : DEFAULTS.maxLimit,
+    statsMaxObjects: Number.isFinite(configuredStatsMax) && configuredStatsMax > 0
+      ? Math.min(configuredStatsMax, 100000) : DEFAULTS.statsMaxObjects,
   };
 }
 
 /** Constant-time-ish token comparison. */
 async function tokenMatches(provided, expected) {
-  if (!expected) return false;
+  // `wrangler secret put` reads from a terminal or stdin; shell piping can
+  // retain a final line ending in the stored secret. Normalize both sides so
+  // the same token works whichever input method was used.
+  const expectedToken = String(expected || "").trim();
+  if (!expectedToken) return false;
   const enc = new TextEncoder();
   const [a, b] = await Promise.all([
     crypto.subtle.digest("SHA-256", enc.encode(provided || "")),
-    crypto.subtle.digest("SHA-256", enc.encode(String(expected))),
+    crypto.subtle.digest("SHA-256", enc.encode(expectedToken)),
   ]);
   const av = new Uint8Array(a);
   const bv = new Uint8Array(b);
@@ -97,23 +93,6 @@ async function tokenMatches(provided, expected) {
 function extractToken(request) {
   const auth = request.headers.get("Authorization") || "";
   if (auth.toLowerCase().startsWith("bearer ")) return auth.slice(7).trim();
-  return request.headers.get("X-Stash-Token") || new URL(request.url).searchParams.get("token") || "";
-}
-
-function corsHeaders(request, cfg) {
-  const origin = request.headers.get("Origin") || "";
-  const allowed = cfg.allowedOrigins === "*" || cfg.allowedOrigins
-    .split(",")
-    .map((o) => o.trim())
-    .includes(origin);
-  return {
-    "Access-Control-Allow-Origin": allowed ? (cfg.allowedOrigins === "*" ? "*" : origin) : "null",
-    "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
-    "Access-Control-Allow-Headers": "Authorization, X-Stash-Token, Range, Content-Type",
-    "Access-Control-Expose-Headers": "Content-Length, Content-Range, ETag, Accept-Ranges",
-    "Access-Control-Max-Age": "86400",
-    Vary: "Origin",
-  };
 }
 
 function isSafeObjectKey(key, cfg) {
@@ -125,8 +104,7 @@ function isSafeObjectKey(key, cfg) {
 
 function isSafePrefix(prefix, cfg) {
   if (prefix.includes("..") || prefix.includes("\\")) return false;
-  return cfg.prefixes.some((allowed) => allowed === "" || prefix === "" ||
-    prefix.startsWith(allowed) || allowed.startsWith(prefix));
+  return cfg.prefixes.some((allowed) => allowed === "" || prefix.startsWith(allowed));
 }
 
 function objectSummary(object) {
@@ -136,14 +114,6 @@ function objectSummary(object) {
     etag: (object.httpEtag || object.etag || "").replace(/"/g, ""),
     uploaded: object.uploaded ? new Date(object.uploaded).toISOString() : "",
   };
-}
-
-async function readJson(request) {
-  try {
-    return await request.json();
-  } catch {
-    return null;
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -159,7 +129,6 @@ async function handlePing(request, env, cfg) {
     bucket_ok: true,
     scope: cfg.primaryPrefix,
     scope_all: cfg.prefixes,
-    allow_delete: cfg.allowDelete,
     sample_keys: (listed.objects || []).map((o) => o.key),
   });
 }
@@ -173,8 +142,10 @@ async function handleList(request, env, cfg) {
   const limit = Math.min(Math.max(1, limitParam > 0 ? limitParam : 1000), cfg.maxLimit);
 
   if (!isSafePrefix(prefix, cfg)) {
-    return fail(403, `Prefix "${prefix}" is outside this token's scope (${cfg.prefixes.join(", ")})`);
+    return fail(403, "Prefix is outside the shared folder");
   }
+  if (delimiter && delimiter !== "/") return fail(400, "Delimiter must be '/'");
+  if (cursor && cursor.length > 4096) return fail(400, "Cursor is too long");
 
   const options = { prefix, limit };
   if (delimiter) options.delimiter = delimiter;
@@ -199,7 +170,7 @@ async function handleList(request, env, cfg) {
 async function handleStats(request, env, cfg) {
   const url = new URL(request.url);
   const prefix = normalisePrefix(url.searchParams.get("prefix") ?? cfg.primaryPrefix);
-  if (!isSafePrefix(prefix, cfg)) return fail(403, "Prefix outside token scope");
+  if (!isSafePrefix(prefix, cfg)) return fail(403, "Prefix is outside the shared folder");
 
   let cursor;
   let files = 0;
@@ -211,10 +182,15 @@ async function handleStats(request, env, cfg) {
     if (cursor) options.cursor = cursor;
     const listed = await env.BUCKET.list(options);
     for (const object of listed.objects || []) {
+      if (scanned >= cfg.statsMaxObjects) {
+        capped = true;
+        break;
+      }
       files += 1;
       bytes += object.size || 0;
       scanned += 1;
     }
+    if (capped) break;
     cursor = listed.truncated ? listed.cursor : undefined;
     if (scanned >= cfg.statsMaxObjects && cursor) {
       capped = true;
@@ -225,40 +201,68 @@ async function handleStats(request, env, cfg) {
   return json({ prefix, files, bytes, scanned, capped });
 }
 
-/** Rough name search across the whole tree (structural listing only, no object bodies). */
+/** Bounded name search across the shared tree; never reads object bodies. */
 async function handleSearch(request, env, cfg) {
   const url = new URL(request.url);
   const query = (url.searchParams.get("q") || "").trim().toLowerCase();
   const scope = normalisePrefix(url.searchParams.get("prefix") ?? cfg.primaryPrefix);
-  const depth = Math.min(Math.max(1, Number(url.searchParams.get("depth")) || 3), 4);
-  if (!isSafePrefix(scope, cfg)) return fail(403, "Prefix outside token scope");
+  const depth = Math.min(Math.max(1, Number(url.searchParams.get("depth")) || 3), 3);
+  if (!isSafePrefix(scope, cfg)) return fail(403, "Prefix is outside the shared folder");
   if (query.length < 2) return fail(400, "Query must be at least 2 characters");
+  if (query.length > 100) return fail(400, "Query is too long");
 
   const results = [];
+  let pages = 0;
+  let capped = false;
   const walk = async (prefix, level) => {
     let cursor;
     do {
+      if (pages >= cfg.searchMaxPages || results.length >= cfg.searchMaxResults) {
+        capped = true;
+        return;
+      }
+      pages += 1;
       const options = { prefix, delimiter: "/", limit: 1000 };
       if (cursor) options.cursor = cursor;
       const listed = await env.BUCKET.list(options);
       for (const full of listed.delimitedPrefixes || []) {
+        if (results.length >= cfg.searchMaxResults) {
+          capped = true;
+          return;
+        }
         const name = full.slice(prefix.length).replace(/\/$/, "");
         if (name.toLowerCase().includes(query)) {
           results.push({ path: full, name, level });
         }
+        if (results.length >= cfg.searchMaxResults) {
+          capped = true;
+          return;
+        }
         if (level + 1 < depth) await walk(full, level + 1);
+        if (pages >= cfg.searchMaxPages || results.length >= cfg.searchMaxResults) {
+          capped = true;
+          return;
+        }
       }
       for (const object of listed.objects || []) {
+        if (results.length >= cfg.searchMaxResults) {
+          capped = true;
+          return;
+        }
         if (object.key.toLowerCase().includes(query)) {
           results.push({ path: object.key, name: object.key.split("/").pop(), level, size: object.size });
+          if (results.length >= cfg.searchMaxResults) {
+            capped = true;
+            return;
+          }
         }
       }
       cursor = listed.truncated ? listed.cursor : undefined;
-      if (results.length > 500) return;
-    } while (cursor);
+    } while (cursor && pages < cfg.searchMaxPages && results.length < cfg.searchMaxResults);
+    if (cursor) capped = true;
   };
   await walk(scope, 0);
-  return json({ query, scope, results: results.slice(0, 500) });
+  return json({ query, scope, results, capped });
 }
 
 /** Stream an object, honouring Range requests so the GUI can resume. */
@@ -266,7 +270,7 @@ async function handleFile(request, env, cfg) {
   const url = new URL(request.url);
   const key = url.searchParams.get("key") || "";
   if (!isSafeObjectKey(key, cfg)) {
-    return fail(403, "Object key missing or outside this token's scope");
+    return fail(403, "Object key is missing or outside the shared folder");
   }
 
   const isHead = request.method === "HEAD";
@@ -274,28 +278,51 @@ async function handleFile(request, env, cfg) {
   const options = {};
   if (rangeHeader) {
     const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
-    if (match) {
-      const [, startRaw, endRaw] = match;
-      if (startRaw === "" && endRaw !== "") {
-        options.range = { suffix: Number(endRaw) };
-      } else if (startRaw !== "") {
-        const offset = Number(startRaw);
-        const end = endRaw !== "" ? Number(endRaw) : undefined;
-        options.range = end === undefined
-          ? { offset }
-          : { offset, length: Math.max(1, end - offset + 1) };
+    if (!match || (!match[1] && !match[2])) return fail(416, "Invalid byte range");
+    const [, startRaw, endRaw] = match;
+    if (startRaw === "" && endRaw !== "") {
+      const suffix = Number(endRaw);
+      if (!Number.isSafeInteger(suffix) || suffix < 1) return fail(416, "Invalid byte range");
+      options.range = { suffix };
+    } else if (startRaw !== "") {
+      const offset = Number(startRaw);
+      const end = endRaw !== "" ? Number(endRaw) : undefined;
+      if (!Number.isSafeInteger(offset) || offset < 0 ||
+          (end !== undefined && (!Number.isSafeInteger(end) || end < offset))) {
+        return fail(416, "Invalid byte range");
       }
+      options.range = end === undefined
+        ? { offset }
+        : { offset, length: Math.max(1, end - offset + 1) };
     }
   }
 
   const object = await env.BUCKET.get(key, options);
-  if (object === null) return fail(404, `No such object: ${key}`);
+  if (object === null) {
+    if (options.range && typeof env.BUCKET.head === "function") {
+      const existing = await env.BUCKET.head(key);
+      if (existing !== null) {
+        return fail(416, "Requested byte range is not satisfiable", {
+          "Content-Range": `bytes */${existing.size}`,
+        });
+      }
+    }
+    return fail(404, `No such object: ${key}`);
+  }
+  if (options.range) {
+    const offset = options.range.offset ?? Math.max(0, object.size - options.range.suffix);
+    if (offset >= object.size) {
+      return fail(416, "Requested byte range is not satisfiable", {
+        "Content-Range": `bytes */${object.size}`,
+      });
+    }
+  }
 
   const headers = new Headers();
   object.writeHttpMetadata(headers);
   headers.set("ETag", object.httpEtag || "");
   headers.set("Accept-Ranges", "bytes");
-  headers.set("Cache-Control", "public, max-age=3600");
+  headers.set("Cache-Control", "private, no-store");
   headers.set("X-Content-Type-Options", "nosniff");
 
   let status = 200;
@@ -315,57 +342,44 @@ async function handleFile(request, env, cfg) {
   return new Response(object.body, { status, headers });
 }
 
-/** Delete is off by default; it exists so you can prune duplicates deliberately. */
-async function handleDelete(request, env, cfg) {
-  if (!cfg.allowDelete) return fail(403, "Delete is disabled on this Worker (ALLOW_DELETE=false)");
-  const body = await readJson(request);
-  const keys = body && Array.isArray(body.keys) ? body.keys : [];
-  if (!keys.length) return fail(400, "Send {keys: [...]}");
-  for (const key of keys) {
-    if (!isSafeObjectKey(key, cfg)) return fail(403, `Key outside scope: ${key}`);
-  }
-  await env.BUCKET.delete(keys);
-  return json({ deleted: keys });
-}
+/** This Worker has no write or delete operation. */
 
 // ---------------------------------------------------------------------------
 // router
 // ---------------------------------------------------------------------------
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const cfg = configOf(env);
-    const cors = corsHeaders(request, cfg);
-
-    if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: cors });
-    }
-
-    if (!env.BUCKET) {
-      return fail(500, "R2 binding BUCKET is missing - check wrangler.toml");
-    }
-
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, "") || "/";
 
-    // /api/ping is intentionally reachable without a bucket read so the GUI can
-    // distinguish "wrong URL" from "wrong token" while setting up.
-    if (path === "/" || path === "/api" || path === "/api/ping") {
-      const tokenOk = await tokenMatches(extractToken(request), env.APP_TOKEN);
-      if (!tokenOk) {
-        return fail(401, "Bad or missing token", cors);
-      }
+    // Access is enforced at Cloudflare's edge and independently checked here.
+    // Keep bearer-token mode only for self-hosted/demo deployments.
+    if (cfg.requireAccess) {
+      let identity = null;
       try {
-        return await handlePing(request, env, cfg);
-      } catch (error) {
-        return fail(502, `Bucket unreachable: ${error.message}`);
+        identity = await ctx?.access?.getIdentity?.();
+      } catch {
+        // Fail closed below if the Worker is not protected by Access.
       }
+      if (!identity?.email) {
+        return fail(401, "Sign in with an invited Cloudflare Access account");
+      }
+    } else {
+      const tokenOk = await tokenMatches(extractToken(request), env.APP_TOKEN);
+      if (!tokenOk) return fail(401, "Bad or missing token");
     }
 
-    const tokenOk = await tokenMatches(extractToken(request), env.APP_TOKEN);
-    if (!tokenOk) return fail(401, "Bad or missing token", cors);
+    if (!env.BUCKET) return fail(500, "R2 bucket is not configured");
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return fail(405, "Only GET and HEAD requests are supported", { Allow: "GET, HEAD" });
+    }
 
     try {
+      if (path === "/" || path === "/api" || path === "/api/ping") {
+        return await handlePing(request, env, cfg);
+      }
       switch (path) {
         case "/api/list":
           return await handleList(request, env, cfg);
@@ -375,14 +389,12 @@ export default {
           return await handleSearch(request, env, cfg);
         case "/api/file":
           return await handleFile(request, env, cfg);
-        case "/api/delete":
-          if (request.method !== "POST") return fail(405, "Use POST");
-          return await handleDelete(request, env, cfg);
         default:
-          return fail(404, `Unknown route ${path}`);
+          return fail(404, "Unknown API route");
       }
     } catch (error) {
-      return fail(500, `Worker error: ${error.message}`);
+      console.error("DJMAX Stash request failed", error);
+      return fail(500, "Worker request failed");
     }
   },
 };

@@ -10,11 +10,11 @@ import { webcrypto } from "node:crypto";
 import { readFileSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 if (!globalThis.crypto) globalThis.crypto = webcrypto;
 
-const ROOT = new URL("..", import.meta.url).pathname;
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const WORKER_SRC = join(ROOT, "worker", "worker.js");
 const TOKEN = "unit-test-token";
 
@@ -99,25 +99,28 @@ function fakeBucket() {
         },
       };
     },
-    async delete(keys) {
-      for (const key of keys) OBJECTS.delete(key);
+    async head(key) {
+      return OBJECTS.has(key) ? { key, size: OBJECTS.get(key) } : null;
     },
   };
 }
 
-async function call(worker, path, { method = "GET", token = TOKEN, headers = {}, env = {} } = {}) {
+async function call(worker, path, {
+  method = "GET", token = TOKEN, headers = {}, env = {}, identity = null,
+} = {}) {
   const allHeaders = new Headers(headers);
   if (token) allHeaders.set("Authorization", `Bearer ${token}`);
   const request = new Request(`https://stash.example.workers.dev${path}`, {
     method,
     headers: allHeaders,
   });
+  const ctx = identity ? { access: { getIdentity: async () => identity } } : undefined;
   return worker.fetch(request, {
     BUCKET: fakeBucket(),
     APP_TOKEN: TOKEN,
     ALLOWED_PREFIX: "djmax/",
     ...env,
-  });
+  }, ctx);
 }
 
 // ---------------------------------------------------------------------------
@@ -141,7 +144,31 @@ console.log("worker auth");
   const body = await good.json();
   check("valid token -> 200", good.status === 200, `got ${good.status}`);
   check("ping reports the scope", body.scope === "djmax/", JSON.stringify(body));
-  check("ping reports delete is off", body.allow_delete === false);
+  check("ping no longer exposes delete controls", !Object.hasOwn(body, "allow_delete"));
+
+  const queryToken = await call(worker, "/api/ping?token=unit-test-token", { token: "" });
+  check("query-string token is ignored", queryToken.status === 401, `got ${queryToken.status}`);
+  const alternateHeader = await call(worker, "/api/ping", {
+    token: "", headers: { "X-Stash-Token": TOKEN },
+  });
+  check("alternate token header is ignored", alternateHeader.status === 401,
+    `got ${alternateHeader.status}`);
+
+  const accessDenied = await call(worker, "/api/ping", {
+    env: { REQUIRE_ACCESS: "true" },
+  });
+  check("Access mode rejects requests without identity", accessDenied.status === 401,
+    `got ${accessDenied.status}`);
+  const accessOk = await call(worker, "/api/ping", {
+    token: "", env: { REQUIRE_ACCESS: "true" }, identity: { email: "friend@example.com" },
+  });
+  check("Access mode works without a bearer token", accessOk.status === 200,
+    `got ${accessOk.status}`);
+  const identityMissingEmail = await call(worker, "/api/ping", {
+    env: { REQUIRE_ACCESS: "true" }, identity: { email: "" },
+  });
+  check("Access identity without email is rejected", identityMissingEmail.status === 401,
+    `got ${identityMissingEmail.status}`);
 }
 
 console.log("worker listing");
@@ -168,6 +195,18 @@ console.log("worker stats");
   const stats = await (await call(worker, "/api/stats?prefix=djmax/By_DLC/Arcaea/")).json();
   check("stats count files", stats.files === 3, JSON.stringify(stats));
   check("stats sum bytes", stats.bytes === 1500, JSON.stringify(stats));
+
+  const capped = await (await call(worker, "/api/stats?prefix=djmax/", {
+    env: { STATS_MAX_OBJECTS: "2" },
+  })).json();
+  check("stats obey configured work cap", capped.scanned === 2 && capped.capped === true,
+    JSON.stringify(capped));
+
+  const search = await (await call(worker, "/api/search?q=ai&prefix=djmax/By_DLC/Arcaea/")).json();
+  check("search finds matching filenames", search.results.some((item) => item.path.includes("AI[UE]OON")),
+    JSON.stringify(search.results));
+  const shortSearch = await call(worker, "/api/search?q=x");
+  check("short search is rejected", shortSearch.status === 400, `got ${shortSearch.status}`);
 }
 
 console.log("worker download");
@@ -177,6 +216,7 @@ console.log("worker download");
   check("file reports content length", ok.headers.get("Content-Length") === "1000",
     ok.headers.get("Content-Length"));
   check("file advertises ranges", ok.headers.get("Accept-Ranges") === "bytes");
+  check("file has no permissive CORS header", !ok.headers.has("Access-Control-Allow-Origin"));
   const bytes = new Uint8Array(await ok.arrayBuffer());
   check("file body is complete", bytes.length === 1000, `got ${bytes.length}`);
 
@@ -191,6 +231,11 @@ console.log("worker download");
     { headers: { Range: "bytes=-50" } });
   check("suffix range -> 206 with 50 bytes",
     suffix.status === 206 && (await suffix.arrayBuffer()).byteLength === 50);
+
+  const unsatisfiable = await call(worker, "/api/file?key=djmax/By_DLC/Arcaea/Gears/gear_4b.png",
+    { headers: { Range: "bytes=300-400" } });
+  check("out-of-bounds range -> 416", unsatisfiable.status === 416
+    && unsatisfiable.headers.get("Content-Range") === "bytes */300", `got ${unsatisfiable.status}`);
 
   const missing = await call(worker, "/api/file?key=djmax/By_DLC/Arcaea/Nope.ogg");
   check("missing object -> 404", missing.status === 404, `got ${missing.status}`);
@@ -207,28 +252,21 @@ console.log("worker download");
     && (await head.arrayBuffer()).byteLength === 0);
 }
 
-console.log("worker delete gating");
-{
-  const denied = await call(worker, "/api/delete", { method: "POST" });
-  check("delete disabled by default -> 403", denied.status === 403, `got ${denied.status}`);
-
-  const enabled = await call(worker, "/api/delete", {
-    method: "POST", env: { ALLOW_DELETE: "true" }, headers: { "Content-Type": "application/json" },
-  });
-  check("delete still needs a key list", enabled.status === 400, `got ${enabled.status}`);
-}
-
 console.log("worker misc");
 {
   const unknown = await call(worker, "/api/nope");
   check("unknown route -> 404", unknown.status === 404, `got ${unknown.status}`);
 
   const noBinding = await worker.fetch(
-    new Request("https://x/api/ping", { headers: { Authorization: `Bearer ${TOKEN}` } }), {});
+    new Request("https://x/api/ping", { headers: { Authorization: `Bearer ${TOKEN}` } }),
+    { APP_TOKEN: TOKEN });
   check("missing R2 binding -> 500", noBinding.status === 500, `got ${noBinding.status}`);
 
-  const preflight = await call(worker, "/api/list", { method: "OPTIONS", token: "" });
-  check("OPTIONS -> 204", preflight.status === 204, `got ${preflight.status}`);
+  for (const method of ["POST", "PUT", "PATCH", "DELETE", "OPTIONS"]) {
+    const response = await call(worker, "/api/file?key=djmax/By_DLC/Arcaea/Gears/gear_4b.png",
+      { method });
+    check(`${method} is rejected`, response.status === 405, `got ${response.status}`);
+  }
 }
 
 rmSync(dir, { recursive: true, force: true });

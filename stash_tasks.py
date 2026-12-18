@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import queue
 import threading
+from concurrent.futures import ThreadPoolExecutor
 import time
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional, Sequence
@@ -114,6 +115,10 @@ class TaskManager:
         self._cancel = threading.Event()
         self._downloader: Optional[core.Downloader] = None
         self._threads: List[threading.Thread] = []
+        # Folder sizes are fetched eagerly (one per folder row), so a 63-DLC
+        # scan would otherwise fire ~200 requests at once and invite Worker
+        # throttling/retries, which is slower overall than a bounded queue.
+        self._size_slots = threading.Semaphore(6)
 
     # -- state --------------------------------------------------------------
     @property
@@ -181,21 +186,30 @@ class TaskManager:
                         f"check the layout in Settings.")
                 self.emit({"type": "scan_start", "dlcs": len(dlcs)})
 
-                for index, dlc in enumerate(dlcs, 1):
-                    if self._cancel.is_set():
-                        warnings.append("Scan cancelled - list may be incomplete.")
-                        break
+                def fetch(dlc):
+                    """One DLC's folders + songs: two round trips we can overlap."""
                     folders = browser.dlc_folders(dlc)
-                    songs: List[core.Song] = []
-                    if deep:
-                        songs = browser.songs(dlc)
-                        if not any(f.is_song_container for f in folders) and songs:
-                            warnings.append(f"{dlc.name}: songs found but no '{self.cfg.song_dir}' folder")
-                        if folders and not songs:
-                            warnings.append(f"{dlc.name}: no songs found under '{self.cfg.song_dir}'")
-                    self.emit({"type": "scan_dlc", "dlc": dlc.name, "dlc_obj": dlc,
-                               "folders": folders, "songs": songs, "songs_loaded": deep,
-                               "index": index, "total": len(dlcs)})
+                    songs = browser.songs(dlc) if deep else []
+                    return folders, songs
+
+                # Serially this is ~2 round trips per DLC, which on a 63-DLC
+                # stash meant a tree that trickled in for over a minute. pool.map
+                # runs the fetches 8-wide while keeping emission order identical.
+                with ThreadPoolExecutor(max_workers=12) as pool:
+                    results = pool.map(fetch, dlcs)
+                    for index, (dlc, (folders, songs)) in enumerate(
+                            zip(dlcs, results), 1):
+                        if self._cancel.is_set():
+                            warnings.append("Scan cancelled - list may be incomplete.")
+                            break
+                        if deep:
+                            if not any(f.is_song_container for f in folders) and songs:
+                                warnings.append(f"{dlc.name}: songs found but no '{self.cfg.song_dir}' folder")
+                            if folders and not songs:
+                                warnings.append(f"{dlc.name}: no songs found under '{self.cfg.song_dir}'")
+                        self.emit({"type": "scan_dlc", "dlc": dlc.name, "dlc_obj": dlc,
+                                   "folders": folders, "songs": songs, "songs_loaded": deep,
+                                   "index": index, "total": len(dlcs)})
                 self.emit({"type": "scan_done", "dlcs": dlcs, "warnings": warnings})
             except core.AuthError as exc:
                 self.api = self.browser = None
@@ -228,8 +242,9 @@ class TaskManager:
                 songs = self.browser.songs(dlc)
                 self.emit({"type": "scan_songs", "dlc": dlc.name, "dlc_obj": dlc, "songs": songs})
             except core.StashError as exc:
-                self.emit({"type": "log", "level": "error",
-                           "msg": f"Could not list songs for {dlc.name}: {exc}"})
+                self.emit({"type": "songs_failed", "dlc": dlc.name, "dlc_obj": dlc,
+                           "error": str(exc)})
+                self.emit({"type": "log", "level": "error", "msg": f"Could not list songs for {dlc.name}: {exc}"})
 
         self._spawn(job, f"songs-{dlc.name}")
 
@@ -239,12 +254,13 @@ class TaskManager:
             return
 
         def job():
-            try:
-                size = self.browser.prefix_size(prefix)
-                self.emit({"type": "size", "prefix": prefix, "token": token, "bytes": size})
-            except core.StashError as exc:
-                self.emit({"type": "size", "prefix": prefix, "token": token, "bytes": None,
-                           "error": str(exc)})
+            with self._size_slots:
+                try:
+                    size = self.browser.prefix_size(prefix)
+                    self.emit({"type": "size", "prefix": prefix, "token": token, "bytes": size})
+                except core.StashError as exc:
+                    self.emit({"type": "size", "prefix": prefix, "token": token, "bytes": None,
+                               "error": str(exc)})
 
         self._spawn(job, "size")
 
@@ -344,7 +360,7 @@ class TaskManager:
                 downloader = core.Downloader(
                     core.make_api(self.cfg), dest, workers=self.cfg.workers,
                     verify_md5=self.cfg.verify_md5, resume=self.cfg.resume,
-                    on_event=self.emit)
+                    overwrite=getattr(self.cfg, "overwrite", False), on_event=self.emit)
                 with self._lock:
                     self._downloader = downloader
                 result = downloader.run(items)

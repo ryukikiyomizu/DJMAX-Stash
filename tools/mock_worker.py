@@ -136,6 +136,13 @@ class Handler(BaseHTTPRequestHandler):
     delay: float = 0.0
 
     # -- plumbing -----------------------------------------------------------
+    def handle(self):
+        try:
+            super().handle()
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            # The client deliberately cancels a transfer in several tests.
+            pass
+
     def log_message(self, fmt, *args):  # quieter output
         if os.environ.get("MOCK_VERBOSE"):
             super().log_message(fmt, *args)
@@ -151,8 +158,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _authorised(self) -> bool:
         auth = self.headers.get("Authorization", "")
-        provided = auth[7:].strip() if auth.lower().startswith("bearer ") else \
-            self.headers.get("X-Stash-Token", "")
+        provided = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
         if provided != self.token:
             self._json({"error": "Bad or missing token", "status": 401}, 401)
             return False
@@ -175,7 +181,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({
                 "ok": True, "app": "djmax-stash-worker(mock)", "version": APP_VERSION,
                 "bucket_ok": True, "scope": self.allowed_prefix,
-                "allow_delete": False, "sample_keys": [k for k, _ in sample],
+                "sample_keys": [k for k, _ in sample],
             })
         if not self._authorised():
             return

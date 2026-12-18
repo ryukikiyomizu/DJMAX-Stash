@@ -67,15 +67,16 @@ except ImportError:  # pragma: no cover - explained with a friendly message in m
 # ---------------------------------------------------------------------------
 
 DARK = {
-    "bg": "#12141c", "bg_alt": "#1a1e2a", "bg_sel": "#2a3550",
-    "fg": "#e8ecf5", "fg_dim": "#8b95ad", "accent": "#4da3ff",
+    "bg": "#0e1016", "bg_alt": "#171b27", "bg_sel": "#2e3c59",
+    "fg": "#eaeef7", "fg_dim": "#8d97b0", "accent": "#4da3ff",
     "accent_hot": "#7bbdff", "ok": "#4dd08a", "warn": "#ffc857",
-    "err": "#ff6b6b", "border": "#2a3040",
+    "err": "#ff6b6b", "border": "#272e40", "btn": "#222939",
 }
 
 FONT_UI = ("Segoe UI", 10) if os.name == "nt" else ("Helvetica", 11)
 FONT_SMALL = (FONT_UI[0], FONT_UI[1] - 1)
 FONT_BOLD = (FONT_UI[0], FONT_UI[1], "bold")
+FONT_BIG = (FONT_UI[0], FONT_UI[1] + 3, "bold")
 FONT_MONO = ("Consolas", 9) if os.name == "nt" else ("Menlo", 10)
 
 
@@ -105,14 +106,15 @@ def app_icon() -> Optional[object]:
 class StatusBar(ttk.Frame):
     def __init__(self, master, **kwargs):
         super().__init__(master, **kwargs)
+        ttk.Separator(self).pack(side="top", fill="x")
         self.dot = tk.Canvas(self, width=12, height=12, highlightthickness=0,
                              bg=DARK["bg_alt"])
-        self.dot.pack(side="left", padx=(8, 4))
+        self.dot.pack(side="left", padx=(14, 5))
         self._dot_id = self.dot.create_oval(3, 3, 10, 10, fill=DARK["fg_dim"], outline="")
-        self.label = ttk.Label(self, text="Not connected", style="Dim.TLabel")
+        self.label = ttk.Label(self, text="Not connected", style="Status.TLabel")
         self.label.pack(side="left")
         self.detail = ttk.Label(self, text="", style="Dim.TLabel")
-        self.detail.pack(side="right", padx=8)
+        self.detail.pack(side="right", padx=14)
 
     def set_state(self, state: str, text: str, detail: str = ""):
         colours = {"ok": DARK["ok"], "busy": DARK["warn"], "err": DARK["err"],
@@ -134,6 +136,7 @@ class ConnectionBar(ttk.Frame):
 
         self.url_var = tk.StringVar()
         self.token_var = tk.StringVar()
+        self.url_var.trace_add("write", lambda *_: self._update_auth_fields())
 
         self.body = ttk.Frame(self, style="Panel.TFrame")
         self.body.columnconfigure(1, weight=1)
@@ -142,10 +145,10 @@ class ConnectionBar(ttk.Frame):
             row=0, column=0, sticky="w", padx=(12, 8), pady=(10, 2))
         ttk.Entry(self.body, textvariable=self.url_var).grid(
             row=0, column=1, sticky="ew", padx=(0, 12), pady=(10, 2))
-        ttk.Label(self.body, text="Token", style="PanelDim.TLabel").grid(
-            row=1, column=0, sticky="w", padx=(12, 8), pady=2)
-        ttk.Entry(self.body, textvariable=self.token_var, show="*").grid(
-            row=1, column=1, sticky="ew", padx=(0, 12), pady=2)
+        self.token_label = ttk.Label(self.body, text="Token", style="PanelDim.TLabel")
+        self.token_label.grid(row=1, column=0, sticky="w", padx=(12, 8), pady=2)
+        self.token_entry = ttk.Entry(self.body, textvariable=self.token_var, show="*")
+        self.token_entry.grid(row=1, column=1, sticky="ew", padx=(0, 12), pady=2)
 
         buttons = ttk.Frame(self.body, style="Panel.TFrame")
         buttons.grid(row=2, column=0, columnspan=2, sticky="ew", padx=12, pady=10)
@@ -158,19 +161,39 @@ class ConnectionBar(ttk.Frame):
         ttk.Button(buttons, text="Test && connect", style="Accent.TButton",
                    command=self._connect).grid(row=0, column=2, padx=(0, 8))
         ttk.Button(buttons, text="Save to config", command=self._save).grid(row=0, column=3)
-        ttk.Label(self.body, text="The token is stored obfuscated in config.json "
-                                  "(read-only, prefix-scoped on the server). "
-                                  "'Detect layout' works out your folder names automatically.",
-                  style="PanelDim.TLabel", wraplength=560, justify="left").grid(
-            row=3, column=0, columnspan=2, sticky="w", padx=12, pady=(0, 10))
+        self.auth_note = ttk.Label(
+            self.body,
+            text="For fursekai.app, sign in with an invited email. No token is needed.",
+            style="PanelDim.TLabel", wraplength=560, justify="left",
+        )
+        self.auth_note.grid(row=3, column=0, columnspan=2, sticky="w", padx=12, pady=(0, 10))
 
         self.body.pack(fill="x")   # built visible...
         self.visible = True
         self.set_visible(False)    # ...but starts collapsed
+        self._update_auth_fields()
+
+    def _update_auth_fields(self):
+        access = core.uses_cloudflare_access(self.url_var.get())
+        if access:
+            self.token_label.grid_remove()
+            self.token_entry.grid_remove()
+            self.auth_note.configure(
+                text="Private stash: press Sign in and use the invited email address. "
+                     "Cloudflare sends a one-time PIN; no shared token is used."
+            )
+        else:
+            self.token_label.grid()
+            self.token_entry.grid()
+            self.auth_note.configure(
+                text="For self-hosted servers, use the read-only app token. "
+                     "Detect layout works out the folder names automatically."
+            )
 
     def setup(self, cfg: core.Config):
         self.url_var.set(cfg.api_url)
         self.token_var.set(cfg.token)
+        self._update_auth_fields()
 
     def set_visible(self, show: bool):
         self.visible = bool(show)
@@ -186,18 +209,19 @@ class ConnectionBar(ttk.Frame):
         return self.url_var.get().strip(), self.token_var.get().strip()
 
     def _help(self):
-        messagebox.showinfo(f"{core.APP_NAME} - connecting",
-                            "To connect this app you need:\n\n"
-                            "  1. worker/worker.js deployed to Cloudflare, with an R2 binding\n"
-                            "     named BUCKET (see worker/README.md - about two minutes)\n"
-                            "  2. The Worker URL, e.g.\n"
-                            "     https://djmax-stash-api.you.workers.dev\n"
-                            "  3. An app token: the APP_TOKEN secret you set with\n"
-                            "     'wrangler secret put APP_TOKEN'\n\n"
-                            "Paste both above and press 'Test & connect', then 'Save to config'.\n\n"
-                            "Command line checks:\n"
-                            "  python djmax_stash_cli.py doctor --api-url ... --token ...\n"
-                            "  python djmax_stash.py --selftest --api-url ... --token ...")
+        if core.uses_cloudflare_access(self.url_var.get()):
+            messagebox.showinfo(
+                f"{core.APP_NAME} - sign in",
+                "This stash is private. Press Sign in and use an invited email.\n\n"
+                "Cloudflare sends a one-time PIN to that inbox. No stash token is needed.",
+            )
+            return
+        messagebox.showinfo(
+            f"{core.APP_NAME} - connecting",
+            "Enter the Worker API URL and app token provided by the stash owner.\n\n"
+            "For self-hosted deployments, the token is read-only and prefix-scoped.\n"
+            "Then press Test & connect and Save to config.",
+        )
 
     def _detect(self):
         if self.on_detect:
@@ -213,7 +237,8 @@ class ConnectionBar(ttk.Frame):
 class FolderPicker:
     """Entry + Browse, wired to a StringVar."""
 
-    def __init__(self, master, label: str, on_change=None, panel: bool = False):
+    def __init__(self, master, label: str, on_change=None, panel: bool = False,
+                 on_open=None):
         self.frame = ttk.Frame(master, style="Panel.TFrame" if panel else "TFrame")
         self.frame.columnconfigure(1, weight=1)
         self.var = tk.StringVar()
@@ -223,6 +248,9 @@ class FolderPicker:
         entry.grid(row=0, column=1, sticky="ew")
         ttk.Button(self.frame, text="...", width=3, command=self._browse).grid(
             row=0, column=2, padx=(6, 0))
+        if on_open:
+            ttk.Button(self.frame, text="Open", command=on_open).grid(
+                row=0, column=3, padx=(6, 0))
         if on_change:
             self.var.trace_add("write", lambda *_: on_change(self.var.get()))
 
@@ -263,6 +291,8 @@ class StashApp:
         self.node_parent: Dict[str, str] = {}                 # item id -> parent item id
         self.node_children: Dict[str, List[str]] = {}         # item id -> child item ids
         self._detached: set = set()                           # hidden by the filter box
+        self._placeholder = ""                                # dim hint row (not in the model)
+        self._placeholder_kind = ""
         self._stats = core.DownloadStats()
         self._last_progress = 0.0
         self._tick = time.time()
@@ -272,15 +302,21 @@ class StashApp:
         self._build_widgets()
         self.root.after(self.POLL_MS, self._drain_events)
         if autoconnect and self.cfg.api_url:
+            self._set_placeholder("scanning", "\u00b7 Connecting...")
             self.root.after(150, lambda: self.connect(silent=True))
         else:
             self._status("idle", "Not connected",
-                         "Use Connection to enter your API URL and token")
+                         "Use Sign in for the invited stash account")
+            self._set_placeholder("offline",
+                                  "\u00b7 Not connected - press Sign in (top left)")
 
     # -- construction -------------------------------------------------------
     def _build_window(self):
         self.root.title(f"{core.APP_NAME} {core.APP_VERSION}")
-        self.root.geometry("1060x780")
+        # Centre on screen and shrink on small displays so the notebook and
+        # status bar never open below the bottom edge of the desktop.
+        width, height = 1060, 780
+        self.root.geometry(f"{width}x{height}")
         self.root.minsize(940, 660)
         self.root.configure(bg=DARK["bg"])
         icon = app_icon()
@@ -295,97 +331,134 @@ class StashApp:
             style.theme_use("clam")
         except tk.TclError:
             pass
-        style.configure(".", background=DARK["bg"], foreground=DARK["fg"],
-                        fieldbackground=DARK["bg_alt"], bordercolor=DARK["border"],
+        D = DARK
+        style.configure(".", background=D["bg"], foreground=D["fg"],
+                        fieldbackground=D["bg_alt"], bordercolor=D["border"],
                         font=FONT_UI)
-        style.configure("TFrame", background=DARK["bg"])
-        style.configure("Panel.TFrame", background=DARK["bg_alt"])
-        style.configure("Bar.TFrame", background=DARK["bg_alt"])
-        style.configure("TLabel", background=DARK["bg"], foreground=DARK["fg"])
-        style.configure("Dim.TLabel", background=DARK["bg_alt"], foreground=DARK["fg_dim"],
+
+        # frames: window < cards < buttons, with a 1px border colour for card edges
+        style.configure("TFrame", background=D["bg"])
+        style.configure("Panel.TFrame", background=D["bg_alt"])
+        style.configure("Bar.TFrame", background=D["bg_alt"])
+        style.configure("Border.TFrame", background=D["border"])
+
+        # labels
+        style.configure("TLabel", background=D["bg"], foreground=D["fg"])
+        style.configure("Dim.TLabel", background=D["bg_alt"], foreground=D["fg_dim"],
                         font=FONT_SMALL)
-        style.configure("PanelDim.TLabel", background=DARK["bg_alt"], foreground=DARK["fg_dim"],
+        style.configure("PanelDim.TLabel", background=D["bg_alt"], foreground=D["fg_dim"],
                         font=FONT_SMALL)
-        style.configure("Head.TLabel", background=DARK["bg"], foreground=DARK["fg"],
+        style.configure("Head.TLabel", background=D["bg"], foreground=D["fg"],
                         font=FONT_BOLD)
-        style.configure("Big.TLabel", background=DARK["bg_alt"], foreground=DARK["fg"],
+        style.configure("Big.TLabel", background=D["bg_alt"], foreground=D["fg"],
                         font=FONT_BOLD)
-        style.configure("TButton", background=DARK["bg_alt"], foreground=DARK["fg"],
-                        borderwidth=1, focusthickness=0, padding=(10, 5))
+        style.configure("Brand.TLabel", background=D["bg_alt"], foreground=D["accent"],
+                        font=FONT_BIG)
+        style.configure("Section.TLabel", background=D["bg_alt"], foreground=D["fg_dim"],
+                        font=(FONT_UI[0], 9, "bold"))
+        style.configure("Status.TLabel", background=D["bg_alt"], foreground=D["fg"],
+                        font=FONT_SMALL)
+
+        # buttons: raised chips on cards/bars, accent for the primary action
+        style.configure("TButton", background=D["btn"], foreground=D["fg"],
+                        borderwidth=1, focusthickness=0, relief="flat",
+                        bordercolor=D["border"], padding=(12, 6))
         style.map("TButton",
-                  background=[("active", DARK["bg_sel"]), ("disabled", DARK["bg"])],
-                  foreground=[("disabled", DARK["fg_dim"])])
-        style.configure("Accent.TButton", background=DARK["accent"], foreground="#10141c",
-                        font=FONT_BOLD)
+                  background=[("active", D["bg_sel"]), ("pressed", D["bg_sel"])],
+                  foreground=[("disabled", D["fg_dim"])],
+                  bordercolor=[("active", D["fg_dim"])])
+        style.configure("Accent.TButton", background=D["accent"], foreground="#0d1118",
+                        font=FONT_BOLD, borderwidth=0, focusthickness=0, padding=(12, 6))
         style.map("Accent.TButton",
-                  background=[("active", DARK["accent_hot"]), ("disabled", DARK["border"])])
-        style.configure("TEntry", fieldbackground=DARK["bg_alt"], foreground=DARK["fg"],
-                        insertcolor=DARK["fg"], bordercolor=DARK["border"])
+                  background=[("active", D["accent_hot"]), ("pressed", D["accent_hot"]),
+                              ("disabled", D["border"])],
+                  foreground=[("disabled", D["fg_dim"])])
+
+        # entries: sunken field, accent border on focus
+        style.configure("TEntry", fieldbackground=D["bg"], foreground=D["fg"],
+                        insertcolor=D["fg"], bordercolor=D["border"],
+                        lightcolor=D["border"], darkcolor=D["border"], padding=(8, 5))
+        style.map("TEntry",
+                  bordercolor=[("focus", D["accent"])],
+                  lightcolor=[("focus", D["accent"])],
+                  darkcolor=[("focus", D["accent"])])
+
         # TCheckbutton: the clam theme's default indicator is near-invisible on a
         # dark background, so drive indicatorcolor explicitly -- a filled accent
         # square when ticked, an outlined dark square when not.
-        style.configure("TCheckbutton", background=DARK["bg"], foreground=DARK["fg"],
-                        indicatorcolor=DARK["bg_alt"], focuscolor=DARK["accent"],
+        style.configure("TCheckbutton", background=D["bg"], foreground=D["fg"],
+                        indicatorcolor=D["bg_alt"], focuscolor=D["accent"],
                         padding=(2, 3))
         style.map("TCheckbutton",
-                  background=[("active", DARK["bg"])],
-                  foreground=[("disabled", DARK["fg_dim"])],
-                  indicatorcolor=[("disabled", DARK["border"]),
-                                  ("selected", DARK["accent"]),
-                                  ("!selected", DARK["bg_alt"])],
-                  bordercolor=[("selected", DARK["accent"])])
-        style.configure("Panel.TCheckbutton", background=DARK["bg_alt"], foreground=DARK["fg"],
-                        indicatorcolor=DARK["bg"], focuscolor=DARK["accent"],
-                        padding=(2, 3))
+                  background=[("active", D["bg"])],
+                  foreground=[("disabled", D["fg_dim"])],
+                  indicatorcolor=[("disabled", D["border"]),
+                                  ("selected", D["accent"]),
+                                  ("!selected", D["bg_alt"])],
+                  bordercolor=[("selected", D["accent"])])
+        style.configure("Panel.TCheckbutton", background=D["bg_alt"], foreground=D["fg"],
+                        indicatorcolor=D["bg"], focuscolor=D["accent"], padding=(2, 3))
         style.map("Panel.TCheckbutton",
-                  background=[("active", DARK["bg_alt"])],
-                  indicatorcolor=[("disabled", DARK["border"]),
-                                  ("selected", DARK["accent"]),
-                                  ("!selected", DARK["bg"])],
-                  bordercolor=[("selected", DARK["accent"])])
+                  background=[("active", D["bg_alt"])],
+                  indicatorcolor=[("disabled", D["border"]),
+                                  ("selected", D["accent"]),
+                                  ("!selected", D["bg"])],
+                  bordercolor=[("selected", D["accent"])])
+
         # TCombobox replaces the Spinbox: clam's spin arrows render as black
         # blocks on dark themes, whereas the combobox dropdown is reliable.
-        style.configure("TCombobox", fieldbackground=DARK["bg_alt"], background=DARK["bg_alt"],
-                        foreground=DARK["fg"], arrowcolor=DARK["fg"],
-                        bordercolor=DARK["border"], lightcolor=DARK["bg_alt"],
-                        darkcolor=DARK["bg_alt"], selectbackground=DARK["bg_alt"],
-                        selectforeground=DARK["fg"], padding=(4, 2))
+        style.configure("TCombobox", fieldbackground=D["bg"], background=D["btn"],
+                        foreground=D["fg"], arrowcolor=D["fg_dim"],
+                        bordercolor=D["border"], lightcolor=D["border"],
+                        darkcolor=D["border"], selectbackground=D["bg_sel"],
+                        selectforeground=D["fg"], padding=(6, 4))
         style.map("TCombobox",
-                  fieldbackground=[("readonly", DARK["bg_alt"])],
-                  foreground=[("readonly", DARK["fg"])],
-                  background=[("active", DARK["bg_sel"])])
-        self.root.option_add("*TCombobox*Listbox.background", DARK["bg_alt"])
-        self.root.option_add("*TCombobox*Listbox.foreground", DARK["fg"])
-        self.root.option_add("*TCombobox*Listbox.selectBackground", DARK["bg_sel"])
+                  fieldbackground=[("readonly", D["bg"])],
+                  foreground=[("readonly", D["fg"])],
+                  background=[("active", D["bg_sel"])],
+                  bordercolor=[("focus", D["accent"])],
+                  arrowcolor=[("active", D["fg"])])
+        self.root.option_add("*TCombobox*Listbox.background", D["bg_alt"])
+        self.root.option_add("*TCombobox*Listbox.foreground", D["fg"])
+        self.root.option_add("*TCombobox*Listbox.selectBackground", D["bg_sel"])
         self.root.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
-        style.configure("Treeview", background=DARK["bg_alt"], fieldbackground=DARK["bg_alt"],
-                        foreground=DARK["fg"], rowheight=24, borderwidth=0,
+
+        # tree: sunken deep list under an alt-coloured header strip
+        style.configure("Treeview", background=D["bg"], fieldbackground=D["bg"],
+                        foreground=D["fg"], rowheight=26, borderwidth=0,
                         font=FONT_UI)
         style.map("Treeview",
-                  background=[("selected", DARK["bg_sel"])],
+                  background=[("selected", D["bg_sel"])],
                   foreground=[("selected", "#ffffff")])
-        style.configure("Treeview.Heading", background=DARK["bg"], foreground=DARK["fg_dim"],
-                        relief="flat", font=FONT_SMALL)
-        style.map("Treeview.Heading", background=[("active", DARK["bg_alt"])])
-        style.configure("TProgressbar", background=DARK["accent"], troughcolor=DARK["bg_alt"],
-                        borderwidth=0, thickness=14)
+        style.configure("Treeview.Heading", background=D["bg_alt"], foreground=D["fg_dim"],
+                        relief="flat", font=(FONT_UI[0], 9, "bold"), padding=(8, 7))
+        style.map("Treeview.Heading",
+                  background=[("active", D["btn"])],
+                  foreground=[("active", D["fg"])])
+
+        # progress + scrollbars
+        style.configure("TProgressbar", background=D["accent"], troughcolor=D["bg_alt"],
+                        borderwidth=0, thickness=16)
         for orient in ("Vertical", "Horizontal"):
-            style.configure(f"{orient}.TScrollbar", background=DARK["bg_alt"],
-                            troughcolor=DARK["bg"], bordercolor=DARK["bg"],
-                            arrowcolor=DARK["fg_dim"], darkcolor=DARK["bg_alt"],
-                            lightcolor=DARK["bg_alt"], gripcount=0)
+            style.configure(f"{orient}.TScrollbar", background=D["btn"],
+                            troughcolor=D["bg"], bordercolor=D["bg"],
+                            arrowcolor=D["fg_dim"], darkcolor=D["btn"],
+                            lightcolor=D["btn"], gripcount=0)
             style.map(f"{orient}.TScrollbar",
-                      background=[("active", DARK["bg_sel"]), ("pressed", DARK["accent"])],
-                      arrowcolor=[("active", DARK["fg"])])
-        style.configure("TSpinbox", fieldbackground=DARK["bg_alt"], foreground=DARK["fg"],
-                        arrowcolor=DARK["fg"], bordercolor=DARK["border"])
-        style.configure("TNotebook", background=DARK["bg"], borderwidth=0)
-        style.configure("TNotebook.Tab", background=DARK["bg_alt"], foreground=DARK["fg_dim"],
-                        padding=(14, 7))
+                      background=[("active", D["bg_sel"]), ("pressed", D["accent"])],
+                      arrowcolor=[("active", D["fg"])])
+        style.configure("TSpinbox", fieldbackground=D["bg"], foreground=D["fg"],
+                        arrowcolor=D["fg_dim"], bordercolor=D["border"])
+
+        # notebook: active tab merges with the content and lights up in accent
+        style.configure("TNotebook", background=D["bg"], borderwidth=0,
+                        tabmargins=(10, 0, 0, 0))
+        style.configure("TNotebook.Tab", background=D["bg_alt"], foreground=D["fg_dim"],
+                        padding=(18, 9), relief="flat", borderwidth=0, font=FONT_SMALL)
         style.map("TNotebook.Tab",
-                  background=[("selected", DARK["bg"])],
-                  foreground=[("selected", DARK["fg"])])
-        style.configure("TSeparator", background=DARK["border"])
+                  background=[("selected", D["bg"]), ("active", D["btn"])],
+                  foreground=[("selected", D["accent"]), ("active", D["fg"])])
+        style.configure("TSeparator", background=D["border"])
 
     def _build_widgets(self):
         # The window is laid out with grid: only the middle row (the tree +
@@ -395,25 +468,31 @@ class StashApp:
         self.root.rowconfigure(2, weight=1)   # row 0 toolbar, 1 connection, 2 body,
                                               # 3 notebook, 4 status bar
 
-        # ---- top toolbar
-        toolbar = ttk.Frame(self.root, style="Bar.TFrame", padding=(10, 8))
+        # ---- top toolbar: brand | version | actions ............ filter
+        toolbar = ttk.Frame(self.root, style="Bar.TFrame", padding=(14, 10))
         toolbar.grid(row=0, column=0, sticky="ew")
 
-        ttk.Label(toolbar, text="DJMAX STASH", style="Head.TLabel").pack(side="left",
-                                                                        padx=(4, 16))
+        ttk.Label(toolbar, text="DJMAX STASH", style="Brand.TLabel").pack(side="left")
+        ttk.Label(toolbar, text=core.APP_VERSION, style="Dim.TLabel").pack(
+            side="left", padx=(10, 0), pady=(4, 0))
+        ttk.Separator(toolbar, orient="vertical").pack(side="left", fill="y",
+                                                       padx=14, pady=2)
         self.conn_btn = ttk.Button(toolbar, text="Connection", command=self._toggle_connection)
         self.conn_btn.pack(side="left")
+        self.signin_btn = ttk.Button(toolbar, text="Sign in", command=self._sign_in)
+        self.signin_btn.pack(side="left", padx=6)
         self.refresh_btn = ttk.Button(toolbar, text="Refresh", command=lambda: self.connect())
         self.refresh_btn.pack(side="left", padx=6)
         self.cancel_btn = ttk.Button(toolbar, text="Cancel", command=self._cancel, state="disabled")
         self.cancel_btn.pack(side="left")
 
         search_box = ttk.Frame(toolbar, style="Bar.TFrame")
-        search_box.pack(side="right", padx=(0, 10))
-        ttk.Label(search_box, text="Filter", style="Dim.TLabel").pack(side="left", padx=(0, 6))
+        search_box.pack(side="right", padx=(0, 4))
+        ttk.Label(search_box, text="Filter", style="Dim.TLabel").pack(side="left", padx=(0, 8))
         self.search_var = tk.StringVar()
         self.search_var.trace_add("write", lambda *_: self._apply_filter())
-        ttk.Entry(search_box, textvariable=self.search_var, width=24).pack(side="left")
+        self.search_entry = ttk.Entry(search_box, textvariable=self.search_var, width=22)
+        self.search_entry.pack(side="left")
 
         # ---- connection bar
         self.connection = ConnectionBar(self.root, self._connect_with, self._save_connection,
@@ -429,7 +508,7 @@ class StashApp:
         body.columnconfigure(1, weight=2, minsize=280)
         body.rowconfigure(0, weight=1)
 
-        left = ttk.Frame(body)
+        left = ttk.Frame(body, style="Border.TFrame", padding=1)
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
         left.rowconfigure(0, weight=1)
         left.columnconfigure(0, weight=1)
@@ -443,7 +522,7 @@ class StashApp:
         self.tree.grid(row=0, column=0, sticky="nsew")
         self.tree.bind("<<TreeviewOpen>>", self._on_expand)
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
-        self.tree.tag_configure("dlc", font=FONT_BOLD)
+        self.tree.tag_configure("dlc", font=FONT_BOLD, foreground=DARK["accent"])
         self.tree.tag_configure("dim", foreground=DARK["fg_dim"])
         self.tree.tag_configure("song", foreground=DARK["fg"])
         self.tree.tag_configure("missing", foreground=DARK["warn"])
@@ -453,19 +532,33 @@ class StashApp:
         scroll.grid(row=0, column=1, sticky="ns")
         self.tree.configure(yscrollcommand=scroll.set)
 
-        # ---- right panel
-        right = ttk.Frame(body, style="Panel.TFrame", padding=12)
-        right.grid(row=0, column=1, sticky="nsew")
+        # ---- right panel: bordered card, sectioned
+        right_box = ttk.Frame(body, style="Border.TFrame", padding=1)
+        right_box.grid(row=0, column=1, sticky="nsew")
+        right_box.rowconfigure(0, weight=1)
+        right_box.columnconfigure(0, weight=1)
+        right = ttk.Frame(right_box, style="Panel.TFrame", padding=14)
+        right.grid(row=0, column=0, sticky="nsew")
         right.columnconfigure(0, weight=1)
 
-        ttk.Label(right, text="Selection", style="Big.TLabel").grid(row=0, column=0, sticky="w")
+        def section(row: int, text: str):
+            ttk.Label(right, text=text, style="Section.TLabel").grid(
+                row=row, column=0, sticky="w", pady=(0, 8))
+
+        def divider(row: int):
+            ttk.Separator(right).grid(row=row, column=0, sticky="ew", pady=10)
+
+        section(0, "SELECTION")
         self.selection_label = ttk.Label(right, text="Nothing selected", style="PanelDim.TLabel",
                                          wraplength=320, justify="left")
-        self.selection_label.grid(row=1, column=0, sticky="w", pady=(4, 10))
+        self.selection_label.grid(row=1, column=0, sticky="w", pady=(0, 4))
 
+        divider(2)
+        section(3, "DOWNLOAD")
         quick = ttk.Frame(right, style="Panel.TFrame")
-        quick.grid(row=2, column=0, sticky="ew")
+        quick.grid(row=4, column=0, sticky="ew")
         quick.columnconfigure(0, weight=1)
+        self.quick_buttons = []
         for index, (text, command, style) in enumerate((
             ("Download songs", self.act_download_songs, "Accent.TButton"),
             ("Download assets", self.act_download_assets, "TButton"),
@@ -473,31 +566,37 @@ class StashApp:
             ("Download whole song folders (with MV)", self.act_download_full_song, "TButton"),
             ("Download selected folder", self.act_download_folder, "TButton"),
         )):
-            ttk.Button(quick, text=text, command=command, style=style).grid(
-                row=index, column=0, sticky="ew", pady=2)
+            button = ttk.Button(quick, text=text, command=command, style=style)
+            button.grid(row=index, column=0, sticky="ew", pady=3)
+            self.quick_buttons.append(button)
 
-        self.folder = FolderPicker(right, "Save to", on_change=lambda _v: self._sync_options(),
-                                   panel=True)
-        self.folder.frame.grid(row=3, column=0, sticky="ew", pady=(12, 0))
+        divider(5)
+        section(6, "SAVE TO")
+        self.folder = FolderPicker(right, "", on_change=lambda _v: self._sync_options(),
+                                   panel=True, on_open=self.open_folder)
+        self.folder.frame.grid(row=7, column=0, sticky="ew")
 
-        self.var_overwrite = tk.BooleanVar(value=False)
+        self.var_overwrite = tk.BooleanVar(value=getattr(self.cfg, "overwrite", False))
         self.var_verify = tk.BooleanVar(value=self.cfg.verify_md5)
         self.var_resume = tk.BooleanVar(value=self.cfg.resume)
         self.var_open = tk.BooleanVar(value=False)
 
-        workers = ttk.Frame(right, style="Panel.TFrame")
-        workers.grid(row=4, column=0, sticky="ew", pady=(12, 0))
-        workers.columnconfigure(0, weight=1)
-        ttk.Label(workers, text="Parallel downloads", style="PanelDim.TLabel").grid(
-            row=0, column=0, sticky="w")
+        divider(8)
+        section(9, "PARALLEL DOWNLOADS")
         self.workers_var = tk.StringVar(value=str(self.cfg.workers))
-        combo = ttk.Combobox(workers, textvariable=self.workers_var, width=3,
+        combo = ttk.Combobox(right, textvariable=self.workers_var, width=3,
                              state="readonly", values=[str(i) for i in range(1, 17)])
-        combo.grid(row=0, column=1, sticky="e")
+        combo.grid(row=9, column=1, sticky="e")
         combo.bind("<<ComboboxSelected>>", lambda _e: self._sync_options())
 
-        # keep the panel content pinned to the top when the window is tall
-        right.rowconfigure(6, weight=1)
+        # keep the panel content pinned to the top when the window is tall,
+        # with the shortcut hints pinned to the card's bottom edge
+        right.rowconfigure(10, weight=1)
+        divider(11)
+        ttk.Label(right,
+                  text="F5 refresh \u00b7 Ctrl+A select all \u00b7 Ctrl+F filter \u00b7 Esc cancel",
+                  style="PanelDim.TLabel", wraplength=320, justify="left").grid(
+            row=12, column=0, sticky="w", pady=(10, 0))
 
         # ---- notebook: transfers / activity
         book = ttk.Notebook(self.root)
@@ -524,17 +623,18 @@ class StashApp:
             ttk.Checkbutton(self.options_tab, text=text, variable=var,
                             command=command).grid(row=index, column=0, sticky="w",
                                                   pady=2, padx=(0, 14))
-            ttk.Label(self.options_tab, text=help_text,
-                      style="Dim.TLabel").grid(row=index, column=1, sticky="w", pady=2)
+            ttk.Label(self.options_tab, text=help_text, style="Dim.TLabel",
+                      background=DARK["bg"]).grid(row=index, column=1, sticky="w", pady=2)
         self.transfer_tab.columnconfigure(0, weight=1)
 
         self.big_label = ttk.Label(self.transfer_tab, text="Idle",
-                                   style="Big.TLabel", background=DARK["bg"])
-        self.big_label.grid(row=0, column=0, sticky="w")
+                                   style="Big.TLabel", background=DARK["bg"],
+                                   font=FONT_BIG)
+        self.big_label.grid(row=0, column=0, sticky="w", pady=(0, 2))
         self.bar = ttk.Progressbar(self.transfer_tab, maximum=100.0)
         self.bar.grid(row=1, column=0, sticky="ew", pady=8)
         self.numbers = ttk.Label(self.transfer_tab, text="", style="Dim.TLabel",
-                                 background=DARK["bg"])
+                                 background=DARK["bg"], font=FONT_MONO)
         self.numbers.grid(row=2, column=0, sticky="w")
         self.eta_label = ttk.Label(self.transfer_tab, text="", style="Dim.TLabel",
                                    background=DARK["bg"])
@@ -548,21 +648,34 @@ class StashApp:
 
         self.log = tk.Text(self.activity_tab, height=8, wrap="none", bg=DARK["bg_alt"],
                            fg=DARK["fg"], insertbackground=DARK["fg"], relief="flat",
-                           font=FONT_MONO, padx=8, pady=6, state="disabled")
-        self.log.pack(fill="both", expand=True)
+                           highlightthickness=1, highlightbackground=DARK["border"],
+                           font=FONT_MONO, padx=10, pady=8, state="disabled")
+        self.activity_tab.rowconfigure(0, weight=1)
+        self.activity_tab.columnconfigure(0, weight=1)
+        self.log.grid(row=0, column=0, sticky="nsew")
+        log_vbar = ttk.Scrollbar(self.activity_tab, orient="vertical",
+                                 command=self.log.yview)
+        log_vbar.grid(row=0, column=1, sticky="ns")
+        log_hbar = ttk.Scrollbar(self.activity_tab, orient="horizontal",
+                                 command=self.log.xview)
+        log_hbar.grid(row=1, column=0, sticky="ew")
+        self.log.configure(yscrollcommand=log_vbar.set, xscrollcommand=log_hbar.set)
         for tag, colour in (("info", DARK["fg"]), ("warn", DARK["warn"]),
                             ("error", DARK["err"]), ("ok", DARK["ok"]),
                             ("dim", DARK["fg_dim"])):
             self.log.tag_configure(tag, foreground=colour)
 
         # ---- status bar
-        self.status = StatusBar(self.root, style="Bar.TFrame")
+        self.status = StatusBar(self.root, style="Bar.TFrame", padding=(0, 6))
         self.status.grid(row=4, column=0, sticky="ew")
 
         self.root.bind("<Control-a>", lambda _e: self._select_all())
         self.root.bind("<Control-A>", lambda _e: self._select_all())
         self.root.bind("<Escape>", lambda _e: self._cancel())
         self.root.bind("<F5>", lambda _e: self.connect())
+        self.root.bind("<Control-f>", lambda _e: self._focus_filter())
+        if callable(getattr(type(self.root), "protocol", None)):
+            self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._sync_options()
         self._log("info", f"{core.APP_NAME} {core.APP_VERSION} ready")
         if self.cfg.source_path:
@@ -588,8 +701,35 @@ class StashApp:
         except (tk.TclError, ValueError):
             self.workers_var.set(str(self.cfg.workers))
         self.cfg.verify_md5 = bool(self.var_verify.get())
+        self.cfg.overwrite = bool(self.var_overwrite.get())
         self.cfg.resume = bool(self.var_resume.get())
         self.cfg.output_dir = self.folder.get() or self.cfg.output_dir
+
+    # -- invited-account sign-in -------------------------------------------
+    def _sign_in(self):
+        url = self.connection.url_var.get().strip() or self.cfg.api_url
+        if not core.uses_cloudflare_access(url):
+            messagebox.showinfo(
+                core.APP_NAME,
+                "Set the API URL to https://fursekai.app to sign in with an invited account.",
+            )
+            return
+        self.signin_btn.configure(state="disabled")
+        self._status("busy", "Checking sign-in...", url)
+
+        def job():
+            try:
+                try:
+                    _token, email = core.cloudflare_access_token(url)
+                except core.CloudflareAccessError:
+                    email = core.cloudflare_access_login(url)
+                self.events.put({"type": "access_login_done", "ok": True,
+                                 "url": url, "email": email})
+            except Exception as exc:
+                self.events.put({"type": "access_login_done", "ok": False,
+                                 "url": url, "error": str(exc)})
+
+        threading.Thread(target=job, daemon=True, name="cloudflare-access-login").start()
 
     # -- connection ---------------------------------------------------------
     def _toggle_connection(self):
@@ -646,16 +786,19 @@ class StashApp:
         self.songs.clear()
         self.song_loaded.clear()
         self._folder_cache.clear()
-        self.tree.delete(*self.tree.get_children())
+        existing = self.tree.get_children()
+        if existing:
+            self.tree.delete(*existing)
         self.tree_nodes.clear()
         self.node_index.clear()
         self.node_parent.clear()
         self.node_children.clear()
         self._detached.clear()
+        self._set_placeholder("scanning", f"\u00b7 Connecting to {self.cfg.api_url} ...")
         self._status("busy", "Connecting...", self.cfg.api_url)
         if not silent:
             self._log("info", f"Connecting to {self.cfg.api_url}")
-        self.manager.connect(self.cfg, deep=True)
+        self.manager.connect(self.cfg, deep=False)
 
     # -- event pump ---------------------------------------------------------
     def _drain_events(self):
@@ -674,10 +817,33 @@ class StashApp:
     def _handle_event(self, event: dict):
         kind = event.get("type")
 
+        if kind == "access_login_done":
+            self.signin_btn.configure(state="normal")
+            if not event.get("ok"):
+                error = event.get("error", "Cloudflare sign-in failed")
+                self._status("err", "Sign-in failed", error)
+                self._log("error", f"Cloudflare sign-in failed: {error}")
+                messagebox.showerror(core.APP_NAME, error)
+                return
+            self.cfg.api_url = event.get("url", self.cfg.api_url)
+            self.cfg.token = ""
+            self.connection.setup(self.cfg)
+            email = event.get("email") or "invited account"
+            self._log("ok", f"Signed in as {email}; loading the stash...")
+            self._status("busy", "Signed in", email)
+            try:
+                core.save_config(self.cfg)
+            except OSError as exc:
+                self._log("warn", f"Could not save the API URL: {exc}")
+            self.connect(silent=True)
+            return
+
         if kind == "busy":
             busy = bool(event["value"])
             self.cancel_btn.configure(state="normal" if busy else "disabled")
             self.refresh_btn.configure(state="disabled" if busy else "normal")
+            for button in self.quick_buttons:
+                button.configure(state="disabled" if busy else "normal")
             return
 
         if kind == "connecting":
@@ -696,6 +862,8 @@ class StashApp:
             self._log("error", f"Connection failed: {event.get('error')}")
             if event.get("hint"):
                 self._log("dim", event["hint"])
+            self._set_placeholder("error",
+                                  "\u00b7 Connection failed - press Connection to fix it")
             self.connection.toggle(True)
             return
 
@@ -766,9 +934,23 @@ class StashApp:
 
         if kind == "folder_failed":
             self._log("warn", f"Could not list that folder: {event.get('error')}")
-            for child in self.tree.get_children(event.get("node", "")):
-                if str(self.tree.item(child, "text")) == "Loading...":
-                    self.tree.delete(child)
+            # The placeholder is drawn with the dim glyph ("\u00b7 Loading..."), so match on
+            # kind + text and drop it from the Python model as well, not just Tk.
+            for child in list(self.tree.get_children(event.get("node", ""))):
+                entry = self.tree_nodes.get(child)
+                if entry and entry[0] == "dim" and \
+                        "Loading" in str(self.tree.item(child, "text")):
+                    self._delete(child)
+            return
+
+        if kind == "songs_failed":
+            name = event.get("dlc", "")
+            self.song_loaded[name] = False
+            node = self.node_index.get(f"songs:{name}")
+            if node and self.tree.exists(node):
+                self.tree.item(node, text=f"{self.cfg.song_dir}  (click to load)")
+                self._clear_children(node)
+            self._log("error", f"Could not load songs for {name}: {event.get('error')}")
             return
 
         if kind == "scan_done":
@@ -781,6 +963,12 @@ class StashApp:
             for warning in warnings:
                 self._log("warn", warning)
             self._log("ok", f"Scan complete: {len(self.dlcs)} DLC(s)")
+            if self._placeholder_kind == "scanning":
+                if self.node_children.get(""):
+                    self._clear_placeholder()
+                else:
+                    self._set_placeholder(
+                        "error", "\u00b7 No DLCs found - press Connection and Detect layout")
             self._select_first_dlc()
             return
 
@@ -794,7 +982,14 @@ class StashApp:
             return
 
         if kind == "plan_start":
+            # The tab still shows the previous run's "Done" while we plan; make it
+            # obvious that something is happening before the first byte moves.
             self._status("busy", f"Scanning {event['label']}...", "")
+            self.big_label.configure(text="Preparing...")
+            self.bar.configure(value=0)
+            self.numbers.configure(text="")
+            self.eta_label.configure(text="")
+            self.files_label.configure(text=event.get("label", ""))
             self.result_label.configure(text="")
             return
 
@@ -809,11 +1004,11 @@ class StashApp:
         if kind == "plan_empty":
             self._status("ok", "Nothing to download", event["label"])
             self._log("warn", f"No files found for: {event['label']}. "
-                              f"Check the layout in Settings (root prefix / DLC folder / Song folder).")
+                              f"Check the layout - open Connection and press 'Detect layout'.")
             messagebox.showinfo(core.APP_NAME,
                                 f"Nothing to download for:\n{event['label']}\n\n"
-                                "If that looks wrong, check the bucket layout in Settings "
-                                "(root prefix, DLC folder, song folder).")
+                                "If that looks wrong, open Connection and press "
+                                "'Detect layout' to work out the bucket layout.")
             return
 
         if kind == "file_start":
@@ -852,7 +1047,7 @@ class StashApp:
         """Open and select the first DLC so a fresh window isn't a blank list."""
         if self.tree.selection():
             return
-        children = self.tree.get_children()
+        children = [c for c in self.tree.get_children() if c != self._placeholder]
         if not children:
             return
         first = children[0]
@@ -880,6 +1075,8 @@ class StashApp:
         dlc = event.get("dlc_obj")
         if not isinstance(dlc, core.Dlc) or dlc.name in self.node_index:
             return
+        if self._placeholder_kind == "scanning":
+            self._clear_placeholder()
         node = self._insert("", dlc.name, "dlc", dlc, tags=("dlc",))
         self.node_index[f"dlc:{dlc.name}"] = node
         folders = event.get("folders") or []
@@ -891,9 +1088,11 @@ class StashApp:
         self._fill_dlc(node, dlc, folders, songs)
 
     # -- node bookkeeping ---------------------------------------------------
+    GLYPHS = {"dlc": "◆ ", "song": "♪ ", "folder": "▪ ", "prefix": "▫ ", "dim": "· "}
+
     def _insert(self, parent: str, text: str, kind: str, payload, tags=(), values=()) -> str:
-        """Insert a node and keep the Python-side model in step with the tree."""
-        node = self.tree.insert(parent, "end", text=text, tags=tags, values=values)
+        """Insert a node (with a type glyph) and keep the Python-side model in step."""
+        node = self.tree.insert(parent, "end", text=str(text), tags=tags, values=values)
         self.tree_nodes[node] = (kind, payload)
         self.node_parent[node] = parent
         self.node_children.setdefault(parent, []).append(node)
@@ -1011,10 +1210,30 @@ class StashApp:
         summary = self._summarise_selection()
         self.selection_label.configure(text=summary)
 
+    def _set_placeholder(self, kind: str, text: str):
+        """Show a dim hint row in an otherwise empty tree (not part of the model)."""
+        self._clear_placeholder()
+        self._placeholder_kind = kind
+        self._placeholder = self.tree.insert("", "end", text=text, tags=("dim",))
+
+    def _clear_placeholder(self):
+        if self._placeholder and self.tree.exists(self._placeholder):
+            self.tree.delete(self._placeholder)
+        self._placeholder = ""
+        self._placeholder_kind = ""
+
     def _apply_filter(self):
         needle = self.search_var.get().strip().lower()
         for node in list(self.node_children.get("", [])):
             self._filter_node(node, needle)
+        # keep the tree from looking broken when nothing matches the filter
+        roots = self.node_children.get("", [])
+        if roots:
+            visible = [n for n in roots if n not in self._detached]
+            if needle and not visible:
+                self._set_placeholder("nomatch", f"\u00b7 No matches for '{needle}'")
+            elif self._placeholder_kind == "nomatch":
+                self._clear_placeholder()
 
     def _filter_node(self, item: str, needle: str, parent_hit: bool = False) -> bool:
         """Hide or show a node, walking the Python model (Tk forgets detached nodes)."""
@@ -1040,7 +1259,8 @@ class StashApp:
         return show
 
     def _select_all(self):
-        self.tree.selection_set(self.tree.get_children())
+        self.tree.selection_set([n for n in self.tree.get_children()
+                                 if n in self.tree_nodes])
         self._on_select()
 
     # -- selection helpers --------------------------------------------------
@@ -1186,6 +1406,25 @@ class StashApp:
                                   prefixes=prefixes)
         self._start(plan)
 
+    def _focus_filter(self):
+        """Ctrl+F: jump to the filter box (advertised in the right card)."""
+        self.search_entry.focus_set()
+        self.search_entry.select_range(0, "end")
+        return "break"
+
+    def _on_close(self):
+        """Ask before quitting mid-transfer; finished files are kept either way."""
+        if self.manager.busy and not messagebox.askyesno(
+                core.APP_NAME,
+                "A transfer is still running.\n\nQuit anyway?\n"
+                "(Finished files are kept; partial files resume next time.)"):
+            return
+        try:
+            self.manager.cancel()
+        except Exception:
+            pass
+        self.root.destroy()
+
     def _cancel(self):
         if self.manager.busy:
             self._log("warn", "Cancelling...")
@@ -1320,10 +1559,38 @@ def setup_help() -> str:
         "To connect this app you need:\n\n"
         "  1. worker/worker.js deployed to Cloudflare, with an R2 binding named BUCKET\n"
         "     (see worker/README.md - it takes about two minutes)\n"
-        "  2. The Worker URL, e.g. https://djmax-stash-api.you.workers.dev\n"
+        "  2. The Worker URL, e.g. https://fursekai.app\n"
         "  3. An app token: the APP_TOKEN secret you set with 'wrangler secret put APP_TOKEN'\n\n"
         "Put both in the Connection bar and press 'Test & connect'."
     )
+
+
+def _dark_title_bar(root) -> None:
+    """Ask DWM for a dark title bar so the window chrome matches the theme.
+
+    Tk cannot style its own frame, so on Windows we poke the same API the
+    Settings app uses. Applied twice: DWM drops the flag when the frame first
+    maps, so a second attempt shortly after show is what actually sticks.
+    Silently ignored on any system that doesn't answer.
+    """
+    def apply():
+        try:
+            import ctypes
+            hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
+            value = ctypes.c_int(1)
+            # 20 = Windows 10 20H1+, 19 = earlier builds
+            for attribute in (20, 19):
+                if ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                        hwnd, attribute, ctypes.byref(value), ctypes.sizeof(value)) == 0:
+                    break
+        except Exception:
+            pass
+
+    try:
+        apply()
+        root.after(150, apply)
+    except Exception:
+        pass
 
 
 def main(argv=None) -> int:
@@ -1378,6 +1645,8 @@ def main(argv=None) -> int:
             root.call("tk", "scaling", 1.2)
     except (tk.TclError, ValueError, TypeError):
         pass
+    if os.name == "nt":
+        _dark_title_bar(root)
     StashApp(root, cfg, autoconnect=not args.no_autoconnect)
     root.mainloop()
     return 0
@@ -1418,7 +1687,7 @@ def selftest(cfg: Optional[core.Config] = None) -> int:
     if cfg.api_url:
         events: "queue.Queue[dict]" = queue.Queue()
         manager = tasks.TaskManager(cfg, emit=events.put)
-        manager.connect(cfg, deep=True)
+        manager.connect(cfg, deep=False)
         event = tasks.wait_for(events, lambda e: e["type"] in ("scan_done", "connection_failed"),
                                timeout=90)
         if event and event["type"] == "scan_done":

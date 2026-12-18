@@ -1,68 +1,60 @@
 # DJMAX Stash Worker
 
 Cloudflare Worker that exposes a **read-only, prefix-scoped** view of an R2
-bucket. This is what stops your friends from getting direct bucket access.
+bucket. Cloudflare Zero Trust Access requires an invited email identity before
+the Worker can serve any request.
 
 ## Why this exists
 
-If you hand out R2 S3 credentials, whoever gets them can list, download and
-**delete** everything in your bucket. With this Worker in front:
+R2 credentials remain in Cloudflare. The shared client receives no reusable
+secret and cannot change or delete stored objects:
 
-| | R2 keys handed out | This Worker + app token |
+| | R2 keys handed out | This Worker + Access |
 |---|---|---|
 | Read your music | yes | yes |
-| Read *other* buckets/prefixes | yes | no - one prefix only |
-| Delete / overwrite | yes | no (`ALLOW_DELETE=false`) |
-| Revoke for one person | no | yes - rotate `APP_TOKEN` |
-| Credentials visible in the app | plain text | token can't do anything destructive |
+| Read outside the configured prefix | yes | no |
+| Delete / overwrite | yes | no (no write or delete route) |
+| Revoke for one person | no | yes - remove their email from the Access policy |
+| Credentials visible in the app | yes | no reusable API credential |
 
 ## Deploy
+
+This checkout is configured in `wrangler.toml` for the `djmax` bucket, the
+read-only bucket root, and `https://fursekai.app`. It sets
+`REQUIRE_ACCESS = "true"` and disables `workers.dev`, so the custom domain is
+the only Worker entry point. Cloudflare Access must have an application for
+this Worker with an email allow policy before invited people can sign in.
 
 ```bash
 npm install -g wrangler
 wrangler login
 
-# 1. create the bucket (skip if it exists)
-wrangler r2 bucket create djmax-stash
-
-# 2. go to the worker folder
 cd worker
-cp wrangler.toml.example wrangler.toml
-#    -> edit bucket_name / ALLOWED_PREFIX
-
-# 3. deploy
 wrangler deploy
-
-# 4. set the token your friends will use (pick something long and random)
-wrangler secret put APP_TOKEN
 ```
 
-`wrangler deploy` prints the URL, e.g.
-`https://djmax-stash-api.<your-subdomain>.workers.dev` — put that in the GUI
-(Settings) or in `config.json` as `api_url`.
+The desktop app uses `https://fursekai.app` and obtains a short-lived
+Cloudflare Access token from `cloudflared` after the invited user signs in.
+There is no shared `APP_TOKEN` secret for this deployment.
 
 ## Endpoints
 
 | Route | Purpose |
 |---|---|
-| `GET /api/ping` | Health check: token valid, bucket reachable, shows scope |
+| `GET /api/ping` | Health check: Access identity and bucket reachable, shows scope |
 | `GET /api/list?prefix=&delimiter=/&cursor=` | List objects / sub-folders |
 | `GET /api/stats?prefix=` | File count + total bytes for a folder |
 | `GET /api/search?q=&depth=` | Name search across the tree |
 | `GET /api/file?key=` | Stream an object (supports `Range`, resumable) |
-| `POST /api/delete` | Only if `ALLOW_DELETE=true` |
+| any other route | 404; the Worker has no write or delete endpoint |
 
-All routes require `Authorization: Bearer <APP_TOKEN>`.
+All routes require Cloudflare Access and support only `GET` and `HEAD`.
 
 ## Locking it down further
 
-* `ALLOWED_PREFIX` - trim it to only what you share, e.g. `djmax/By_DLC/`.
-* `ALLOWED_ORIGINS` - set to your friend's origin if you ever build a web UI;
-  desktop clients send no `Origin` and are unaffected.
-* Cloudflare dashboard -> Security -> WAF -> Rate limiting rules: cap requests
-  per IP to blunt scraping.
-* Rotate `APP_TOKEN` (`wrangler secret put APP_TOKEN`) whenever you want to cut
-  someone off. Everyone using the old token gets a 401 and a clear message.
-* Cloudflare Zero Trust Access can gate the Worker behind an email allowlist -
-  great if your friends are on Gmail. The GUI then needs the Access JWT cookie,
-  so only do this if you're comfortable editing `HttpSession` headers.
+* Set `ALLOWED_PREFIX` to the narrowest subtree you intend to share.
+* Add only the invited email addresses to the Access policy. No policy means
+  Access denies everyone.
+* Remove an address from that policy to revoke one person's access.
+* Keep `workers_dev = false` so the Worker cannot be reached through an
+  alternate public URL.

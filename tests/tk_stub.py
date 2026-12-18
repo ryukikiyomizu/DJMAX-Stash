@@ -101,27 +101,36 @@ class Widget:
         self.bindings: Dict[str, Callable] = {}
         self.state = {"mapped": False}
         self.geometry_calls: List[tuple] = []
+        self._geometry_manager = ""
         if master is not None and hasattr(master, "_children"):
             master._children.append(self)
 
     # geometry
     def pack(self, **kw):
         self.state["mapped"] = True
+        self._geometry_manager = "pack"
         self.geometry_calls.append(("pack", dict(kw)))
         return self
 
     def pack_forget(self, **kw):
         self.state["mapped"] = False
+        self._geometry_manager = ""
         self.geometry_calls.append(("pack_forget", {}))
 
     def grid(self, **kw):
         self.state["mapped"] = True
+        self._geometry_manager = "grid"
         self.geometry_calls.append(("grid", dict(kw)))
         return self
 
     def grid_forget(self, **kw):
         self.state["mapped"] = False
+        self._geometry_manager = ""
         self.geometry_calls.append(("grid_forget", {}))
+
+    def grid_remove(self, **kw):
+        self.state["mapped"] = False
+        self.geometry_calls.append(("grid_remove", {}))
 
     def place(self, **kw):
         self.state["mapped"] = True
@@ -173,6 +182,9 @@ class Widget:
 
     def winfo_height(self):
         return 600
+
+    def winfo_manager(self):
+        return self._geometry_manager
 
     def winfo_children(self):
         return list(getattr(self, "_children", []))

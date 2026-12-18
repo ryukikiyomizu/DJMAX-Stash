@@ -2,6 +2,13 @@
 config.json
 stash_config.json
 *.local.json
+worker/wrangler.toml
+worker/.wrangler/
+
+# ---- local downloads / temp artifacts --------------------------------------
+DJMAX Stash/
+friends-*/
+cloudflared*.exe
 
 # ---- demo data -------------------------------------------------------------
 tools/demo_bucket/
@@ -15,7 +22,8 @@ venv/
 .pytest_cache/
 .mypy_cache/
 
-# ---- packaging -------------------------------------------------------------
+# ---- rust / packaging ------------------------------------------------------
+target/
 build/
 dist/
 *.spec

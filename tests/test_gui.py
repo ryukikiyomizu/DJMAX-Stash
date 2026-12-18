@@ -14,10 +14,12 @@ Run:  python tests/test_gui.py
 from __future__ import annotations
 
 import os
+import queue
 import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -90,6 +92,15 @@ class GuiTestCase(unittest.TestCase):
     def select_text(self, fragment: str):
         """Select the tree node whose label contains fragment."""
         node = self.app.tree.find(fragment)
+        if node is None:
+            # Song rows are loaded on demand when their Songs branch is opened.
+            for item, (kind, payload) in list(self.app.tree_nodes.items()):
+                if kind == "lazy_songs":
+                    self.app.tree.focus(item)
+                    self.app._on_expand()
+            self.pump(lambda: self.app.tree.find(fragment) is not None,
+                      what=f"lazy song row {fragment!r}")
+            node = self.app.tree.find(fragment)
         self.assertIsNotNone(node, f"no tree node matching {fragment!r}:\n{self.tree_text()}")
         self.app.tree.selection_set([node])
         self.app._on_select()
@@ -98,6 +109,16 @@ class GuiTestCase(unittest.TestCase):
     def assert_no_error_dialogs(self):
         errors = DIALOGS.showerror.calls
         self.assertEqual(errors, [], f"unexpected error dialog(s): {errors}")
+
+    def take_access_login_event(self):
+        for _ in range(200):
+            try:
+                event = self.app.events.get_nowait()
+            except queue.Empty:
+                break
+            if event.get("type") == "access_login_done":
+                return event
+        return None
 
     # -- tests --------------------------------------------------------------
     def test_window_and_tree_populate(self):
@@ -108,10 +129,68 @@ class GuiTestCase(unittest.TestCase):
             self.assertIn(dlc, text)
         self.assertIn("Songs", text)
         self.assertIn("Gears", text)
-        self.assertEqual(self.app.song_loaded["Arcaea"], True)
+        self.assertFalse(self.app.song_loaded["Arcaea"])
+        self.assertIn("click to load", text)
+        self.expand_songs("Arcaea")
+        text = self.tree_text()
         self.assertIn("Grievous Lady [111]", text)
         self.assertIn("Halcyon [222]", text)
         self.assertEqual(len(self.app.songs["Arcaea"]), 5)
+
+    def test_sign_in_reuses_an_active_cloudflare_session(self):
+        class InlineThread:
+            def __init__(self, target, **_kwargs):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        self.app.connection.url_var.set("https://fursekai.app")
+        with mock.patch.object(gui.threading, "Thread", InlineThread), \
+                mock.patch.object(gui.core, "cloudflare_access_token",
+                                  return_value=("jwt", "invited@example.com")) as token, \
+                mock.patch.object(gui.core, "cloudflare_access_login") as login:
+            self.app._sign_in()
+            event = self.take_access_login_event()
+
+        token.assert_called_once_with("https://fursekai.app")
+        login.assert_not_called()
+        self.assertEqual(event["type"], "access_login_done")
+        self.assertTrue(event["ok"])
+        self.assertEqual(event["email"], "invited@example.com")
+
+    def test_sign_in_opens_otp_flow_without_a_cached_session(self):
+        class InlineThread:
+            def __init__(self, target, **_kwargs):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        self.app.connection.url_var.set("https://fursekai.app")
+        with mock.patch.object(gui.threading, "Thread", InlineThread), \
+                mock.patch.object(gui.core, "cloudflare_access_token",
+                                  side_effect=core.CloudflareAccessError(
+                                      "No active Cloudflare Access sign-in")), \
+                mock.patch.object(gui.core, "cloudflare_access_login",
+                                  return_value="invited@example.com") as login:
+            self.app._sign_in()
+            event = self.take_access_login_event()
+
+        login.assert_called_once_with("https://fursekai.app")
+        self.assertEqual(event["type"], "access_login_done")
+        self.assertTrue(event["ok"])
+        self.assertEqual(event["email"], "invited@example.com")
+
+    def expand_songs(self, dlc_name: str):
+        """Exercise the same lazy-load callback used by opening a Songs branch."""
+        node = self.app.node_index[f"songs:{dlc_name}"]
+        if self.app.tree_nodes[node][0] == "lazy_songs":
+            self.app.tree.focus(node)
+            self.app._on_expand()
+        self.pump(lambda: self.app.tree_nodes.get(
+            self.app.node_index.get(f"songs:{dlc_name}", ""), (None, None))[0]
+                  == "song_container", what=f"{dlc_name} song list")
 
     def test_layout_uses_grid_with_one_weighted_root_row(self):
         """Regression guard for the squashed layout in the first screenshot.
@@ -173,6 +252,7 @@ class GuiTestCase(unittest.TestCase):
     def test_tree_details_column_is_populated(self):
         """The second column should carry the useful bits, not sit empty."""
         self.pump(lambda: len(self.app.dlcs) == 3, what="scan")
+        self.expand_songs("Arcaea")
         arcaea = self.app.node_index["dlc:Arcaea"]
         self.assertIn("songs", str(self.app.tree.item(arcaea, "values")))
 
@@ -231,6 +311,7 @@ class GuiTestCase(unittest.TestCase):
         """Selecting a whole DLC + 'Download songs' = all chart folders, no MVs."""
         self.pump(lambda: len(self.app.dlcs) == 3, what="scan")
         self.select_text("Deemo")
+        self.expand_songs("Deemo")
 
         self.app.act_download_songs()
         self.pump(lambda: self.app._stats.files_total > 0, what="planning")
@@ -435,6 +516,7 @@ class GuiTestCase(unittest.TestCase):
             self.app.connect()
             self.wait_idle()
             self.pump(lambda: not self.app.manager.busy, what="rescan")
+            self.expand_songs("Deemo")
             node = self.app.tree.find("Nine Point Eight")
             self.assertIsNotNone(node)
             details = self.app.tree.item(node, "values")

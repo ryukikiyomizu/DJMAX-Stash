@@ -19,7 +19,10 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -136,7 +139,6 @@ class TestConfig(unittest.TestCase):
         os.environ["DJMAX_STASH_TOKEN"] = "from-env"
         loaded = core.load_config(str(path))
         self.assertEqual(loaded.token, "from-env")
-
     def test_clamps_silly_values(self):
         cfg = core.Config(workers=999, timeout=0, retries=99).normalised()
         self.assertEqual(cfg.workers, 16)
@@ -152,6 +154,44 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(cfg.api_url, "")
         self.assertTrue(cfg.output_dir)
         self.assertEqual(cfg.workers, 4)
+
+    def test_pyinstaller_bundle_config_is_loaded_on_first_run(self):
+        bundle = self.tmp / "_MEIPASS"
+        bundle.mkdir()
+        core.save_config(core.Config(api_url="https://fursekai.app"),
+                         str(bundle / "config.json"))
+        with mock.patch.object(core.sys, "_MEIPASS", str(bundle), create=True), \
+                mock.patch.object(core, "app_dir", return_value=self.tmp / "exe-dir"), \
+                mock.patch.object(core.Path, "home", return_value=self.tmp / "new-user"), \
+                mock.patch.dict(os.environ, {"DJMAX_STASH_API_URL": "",
+                                             "DJMAX_STASH_TOKEN": ""}):
+            cfg = core.load_config()
+        self.assertEqual(cfg.api_url, "https://fursekai.app")
+        self.assertEqual(cfg.token, "")
+
+
+class TestCloudflareAccessExecutable(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows download naming")
+    def test_finds_official_windows_executable_beside_app(self):
+        with tempfile.TemporaryDirectory(prefix="stash-cloudflared-") as temp_dir:
+            downloaded = Path(temp_dir) / "cloudflared-windows-amd64.exe"
+            downloaded.touch()
+            with mock.patch.object(core.shutil, "which", return_value=None), \
+                    mock.patch.object(core, "app_dir", return_value=Path(temp_dir)):
+                self.assertEqual(core._cloudflared_executable(), str(downloaded))
+
+    @unittest.skipUnless(os.name == "nt", "Windows download naming")
+    def test_onefile_release_finds_cloudflared_in_project_parent(self):
+        with tempfile.TemporaryDirectory(prefix="stash-cloudflared-parent-") as temp_dir:
+            project_dir = Path(temp_dir)
+            dist_dir = project_dir / "dist"
+            dist_dir.mkdir()
+            downloaded = project_dir / "cloudflared-windows-amd64.exe"
+            downloaded.touch()
+            with mock.patch.object(core.shutil, "which", return_value=None), \
+                    mock.patch.object(core, "app_dir", return_value=dist_dir), \
+                    mock.patch.object(core.sys, "frozen", True, create=True):
+                self.assertEqual(core._cloudflared_executable(), str(downloaded))
 
 
 class TestHttpSessionUrls(unittest.TestCase):
@@ -225,6 +265,18 @@ class TestEndToEnd(unittest.TestCase):
         bad = core.Config(**{**self.cfg.__dict__, "token": "wrong"})
         with self.assertRaises(core.AuthError):
             core.StashAPI(bad).ping()
+
+    def test_mock_worker_rejects_alternate_token_header(self):
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/ping",
+            headers={"X-Stash-Token": self.TOKEN},
+        )
+        with self.assertRaises(urllib.error.HTTPError) as raised:
+            urllib.request.urlopen(request, timeout=5)
+        try:
+            self.assertEqual(raised.exception.code, 401)
+        finally:
+            raised.exception.close()
 
     def test_lists_dlcs(self):
         browser = core.StashBrowser(self.api())
@@ -537,9 +589,8 @@ class TestCliSmoke(unittest.TestCase):
 
     def test_connecting_guide_exists_and_names_the_two_values(self):
         guide = (ROOT / "CONNECTING.md").read_text()
-        for needed in ("ALLOWED_PREFIX", "APP_TOKEN", "BUCKET", "workers.dev",
-                       "Bindings", "Variables and Secrets",
-                       "Start with Hello World!", "Bad or missing token"):
+        for needed in ("fursekai.app", "Cloudflare Zero Trust Access",
+                       "one-time PIN", "invited email", "read-only", "workers_dev = false"):
             self.assertIn(needed, guide, f"CONNECTING.md should mention {needed}")
 
     def test_cli_help_runs(self):

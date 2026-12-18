@@ -28,10 +28,13 @@ import random
 import re
 import socket
 import ssl
+import shutil
+import subprocess
 import sys
 import threading
 import time
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
@@ -206,6 +209,97 @@ class CancelledError(StashError):
     """The user cancelled the operation."""
 
 
+class CloudflareAccessError(StashError):
+    """Cloudflare Access sign-in is missing, expired, or unavailable."""
+
+
+def uses_cloudflare_access(api_url: str) -> bool:
+    """Whether the URL is protected by this app's invited-account Access gate."""
+    try:
+        host = (urllib.parse.urlsplit(api_url or "").hostname or "").lower().rstrip(".")
+    except ValueError:
+        return False
+    return host == "fursekai.app" or host.endswith(".fursekai.app")
+
+
+def _cloudflared_executable() -> str:
+    """Find the bundled Cloudflare CLI, a sidecar copy, or an installed CLI."""
+    filename = "cloudflared-windows-amd64.exe" if os.name == "nt" else "cloudflared"
+    here = app_dir()
+    candidates = []
+    bundle_dir = getattr(sys, "_MEIPASS", None)
+    if bundle_dir:
+        candidates.append(Path(bundle_dir) / filename)
+    candidates.append(here / filename)
+    if getattr(sys, "frozen", False):
+        candidates.append(here.parent / filename)
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    executable = shutil.which("cloudflared")
+    if executable:
+        return executable
+    raise CloudflareAccessError(
+        "Cloudflare's sign-in helper was not found. This copy should include it; "
+        "try extracting a fresh friends ZIP and opening DJMAX-Stash.exe again."
+    )
+
+
+def _access_email(token: str) -> str:
+    """Read the email claim for display only; Cloudflare validates the JWT."""
+    try:
+        payload = token.split(".")[1]
+        payload += "=" * (-len(payload) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(payload.encode("ascii")))
+        email = claims.get("email", "")
+        return email if isinstance(email, str) else ""
+    except (IndexError, ValueError, UnicodeError, json.JSONDecodeError):
+        return ""
+
+
+def cloudflare_access_token(api_url: str) -> Tuple[str, str]:
+    """Return (Access JWT, email) for an existing cloudflared login session."""
+    executable = _cloudflared_executable()
+    try:
+        result = subprocess.run(
+            [executable, "access", "token", f"-app={api_url}"],
+            capture_output=True, text=True, timeout=20, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise CloudflareAccessError(f"Could not check Cloudflare sign-in: {exc}") from exc
+    token = (result.stdout or "").strip()
+    if result.returncode != 0 or not token:
+        detail = (result.stderr or result.stdout or "No active session").strip()
+        raise CloudflareAccessError(
+            "No active Cloudflare Access sign-in. Press Sign in and use an invited email. "
+            + detail[-300:]
+        )
+    return token, _access_email(token)
+
+
+def cloudflare_access_login(api_url: str) -> str:
+    """Open Cloudflare's browser/OTP flow and return the signed-in email."""
+    executable = _cloudflared_executable()
+    try:
+        result = subprocess.run(
+            [executable, "access", "login", api_url],
+            capture_output=True, text=True, timeout=300, check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise CloudflareAccessError(
+            "Cloudflare sign-in timed out. Finish the one-time PIN flow in your browser and try again."
+        ) from exc
+    except OSError as exc:
+        raise CloudflareAccessError(f"Could not start Cloudflare sign-in: {exc}") from exc
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "Cloudflare sign-in was cancelled").strip()
+        raise CloudflareAccessError(detail[-500:])
+    token, email = cloudflare_access_token(api_url)
+    if not token:
+        raise CloudflareAccessError("Cloudflare did not return a sign-in token.")
+    return email
+
+
 # --------------------------------------------------------------------------
 # HTTP session (thread-safe, keep-alive aware)
 # --------------------------------------------------------------------------
@@ -231,7 +325,11 @@ class HttpSession:
         self.host = parts.hostname or ""
         self.port = parts.port or (443 if parts.scheme == "https" else 80)
         self.base_path = parts.path.rstrip("/")
-        self.token = token or ""
+        self.access_protected = uses_cloudflare_access(self.base_url)
+        self.token = "" if self.access_protected else (token or "")
+        self.access_token = ""
+        if self.access_protected:
+            self.access_token, _email = cloudflare_access_token(self.base_url)
         self.timeout = timeout
         self.retries = max(0, int(retries))
         self.user_agent = user_agent
@@ -306,6 +404,8 @@ class HttpSession:
             "Accept": "*/*",
             "Host": self.host if self.port in (80, 443) else f"{self.host}:{self.port}",
         }
+        if self.access_token:
+            req_headers["cf-access-token"] = self.access_token
         if self.token:
             req_headers["Authorization"] = f"Bearer {self.token}"
             req_headers["X-Stash-Token"] = self.token
@@ -468,6 +568,7 @@ class Config:
     retries: int = 3
     verify_md5: bool = True
     resume: bool = True
+    overwrite: bool = False
     make_zip: bool = False
     open_after: bool = False
 
@@ -518,6 +619,9 @@ def normalise_prefix(prefix: str) -> str:
 def config_paths() -> List[str]:
     """Config files that are merged, lowest priority first."""
     paths: List[str] = []
+    bundle_dir = getattr(sys, "_MEIPASS", None)
+    if bundle_dir:
+        paths.append(str(Path(bundle_dir) / "config.json"))
     here = app_dir()
     paths.append(str(here / "config.json"))
     paths.append(str(here / "stash_config.json"))
@@ -602,6 +706,8 @@ def load_config(explicit_path: Optional[str] = None,
     clean = {k: v for k, v in merged.items() if k in known}
     cfg = Config(**clean).normalised()
     cfg.token = deobfuscate(str(cfg.token or ""))
+    if uses_cloudflare_access(cfg.api_url):
+        cfg.token = ""
     cfg.source_path = sources[-1] if sources else ""
     cfg.save_path = str(Path(explicit_path) if explicit_path else user_config_path())
     if not cfg.output_dir:
@@ -612,6 +718,8 @@ def load_config(explicit_path: Optional[str] = None,
 def save_config(cfg: Config, path: Optional[str] = None, obfuscate_token: bool = True) -> str:
     target = Path(path or cfg.save_path or user_config_path())
     target.parent.mkdir(parents=True, exist_ok=True)
+    if uses_cloudflare_access(cfg.api_url):
+        cfg.token = ""
     payload = cfg.to_dict(obfuscate_token=obfuscate_token)
     tmp = target.with_suffix(target.suffix + ".tmp")
     with open(tmp, "w", encoding="utf-8") as fh:
@@ -903,10 +1011,21 @@ class StashBrowser:
         if not container:
             return []
         chart_norms = {norm_key(c): c for c in self.cfg.chart_dirs}
-        songs: List[Song] = []
-        for prefix in self.api.list_folders(container):
-            title = prefix.rstrip("/").rsplit("/", 1)[-1]
+        prefixes = self.api.list_folders(container)
+
+        def describe(prefix: str):
             sub_folders, _files = self.api.list_children(prefix)
+            return prefix, sub_folders
+
+        # One list call per song, serially, measured ~3s per DLC -- the single
+        # biggest cost in a deep scan (15-25 songs each). Fan them out instead;
+        # ThreadPoolExecutor keeps result order identical to the serial loop.
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            listed = list(pool.map(describe, prefixes))
+
+        songs: List[Song] = []
+        for prefix, sub_folders in listed:
+            title = prefix.rstrip("/").rsplit("/", 1)[-1]
             sub_names = [p.rstrip("/").rsplit("/", 1)[-1] for p in sub_folders]
             chart_prefix = None
             chart_dir = None
@@ -1135,13 +1254,13 @@ class Downloader:
     put them on a queue and drain them on its own thread.
     """
 
-    def __init__(self, api: StashAPI, dest_root, workers: int = 4,
+    def __init__(self, api: StashAPI, dest_root, workers: int = 10,
                  verify_md5: bool = True, resume: bool = True, overwrite: bool = False,
                  on_event: Optional[Callable[[dict], None]] = None):
         self.api = api
         self.cfg = api.config
         self.dest_root = Path(dest_root)
-        self.workers = max(1, min(16, int(workers or 4)))
+        self.workers = max(1, min(16, int(workers or 10)))
         self.verify_md5 = bool(verify_md5)
         self.resume = bool(resume)
         self.overwrite = bool(overwrite)
