@@ -112,24 +112,28 @@ impl StashApi {
 
         let timeout = Duration::from_secs_f64(cfg.timeout.max(5.0));
 
-        // Do not auto-follow cross-origin redirects with auth headers attached.
-        // Use read_timeout (idle per-read) rather than total request timeout so large .mp4 streams don't abort at 45s.
+        // Use HTTP/1.1 connection pooling (one TCP socket per parallel worker) instead of
+        // multiplexing all workers over a single HTTP/2 connection, which throttles throughput
+        // on high-latency links.
         let client = Client::builder()
             .user_agent(USER_AGENT)
+            .http1_only()
             .read_timeout(timeout)
             .connect_timeout(Duration::from_secs(15))
             .tcp_keepalive(Duration::from_secs(30))
             .pool_idle_timeout(Duration::from_secs(60))
-            .pool_max_idle_per_host(16)
+            .pool_max_idle_per_host(32)
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| StashError::Network(format!("Failed to build HTTP client: {e}")))?;
 
         let foreign_client = Client::builder()
             .user_agent(USER_AGENT)
+            .http1_only()
             .read_timeout(timeout)
             .connect_timeout(Duration::from_secs(15))
             .tcp_keepalive(Duration::from_secs(30))
+            .pool_max_idle_per_host(32)
             .redirect(reqwest::redirect::Policy::limited(4))
             .build()
             .map_err(|e| StashError::Network(format!("Failed to build redirect client: {e}")))?;
@@ -433,10 +437,23 @@ impl StashApi {
     }
 
     pub async fn open_object(&self, key: &str, offset: u64) -> StashResult<Response> {
+        self.open_object_range(key, offset, None).await
+    }
+
+    pub async fn open_object_range(
+        &self,
+        key: &str,
+        start: u64,
+        end_inclusive: Option<u64>,
+    ) -> StashResult<Response> {
         let url = self.endpoint_url("/api/file", &[("key", key.to_string())])?;
-        let extra = if offset > 0 {
+        let extra = if start > 0 || end_inclusive.is_some() {
             let mut h = HeaderMap::new();
-            if let Ok(hv) = HeaderValue::from_str(&format!("bytes={offset}-")) {
+            let val = match end_inclusive {
+                Some(end) => format!("bytes={start}-{end}"),
+                None => format!("bytes={start}-"),
+            };
+            if let Ok(hv) = HeaderValue::from_str(&val) {
                 h.insert(RANGE, hv);
             }
             Some(h)

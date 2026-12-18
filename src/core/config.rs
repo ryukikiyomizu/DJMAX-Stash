@@ -90,7 +90,7 @@ fn default_chart_dirs() -> Vec<String> {
     DEFAULT_CHART_DIRS.iter().map(|s| (*s).to_string()).collect()
 }
 fn default_workers() -> usize {
-    6
+    16
 }
 fn default_timeout() -> f64 {
     45.0
@@ -187,7 +187,7 @@ impl Config {
         if self.chart_dirs.is_empty() {
             self.chart_dirs = default_chart_dirs();
         }
-        self.workers = self.workers.clamp(1, 16);
+        self.workers = self.workers.clamp(1, 32);
         if !self.timeout.is_finite() || self.timeout < 5.0 {
             self.timeout = 45.0;
         }

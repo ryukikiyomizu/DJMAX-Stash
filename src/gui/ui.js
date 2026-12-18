@@ -126,9 +126,22 @@
     const ts = [now.getHours(), now.getMinutes(), now.getSeconds()]
       .map((n) => String(n).padStart(2, "0"))
       .join(":");
-    state.logs.push({ ts, level: level || "info", msg: msg || "" });
+    const lvl = level || "info";
+    const text = msg || "";
+    state.logs.push({ ts, level: lvl, msg: text });
     if (state.logs.length > 600) state.logs.shift();
-    renderLogs();
+
+    if (state.logFilter === "warn" && lvl !== "warn" && lvl !== "error") return;
+    const list = $("logList");
+    if (!list) return;
+    const row = document.createElement("div");
+    row.className = "log-line";
+    row.innerHTML = `<span class="log-ts">${ts}</span><span class="log-${escapeHtml(lvl)}">${escapeHtml(text)}</span>`;
+    list.appendChild(row);
+    while (list.childElementCount > 600) {
+      list.removeChild(list.firstElementChild);
+    }
+    list.scrollTop = list.scrollHeight;
   }
 
   function renderLogs() {

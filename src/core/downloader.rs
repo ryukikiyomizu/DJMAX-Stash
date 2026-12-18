@@ -259,6 +259,18 @@ where
 
     let _ = tokio::fs::create_dir_all(long_path(&dest_root)).await;
 
+    let mut unique_dirs = std::collections::HashSet::new();
+    for item in &items {
+        if let Some(parent) = item.rel_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                unique_dirs.insert(dest_root.join(parent));
+            }
+        }
+    }
+    for dir in unique_dirs {
+        let _ = tokio::fs::create_dir_all(long_path(&dir)).await;
+    }
+
     let state = Arc::new(SharedState {
         started,
         files_total,
@@ -279,7 +291,7 @@ where
     state.maybe_emit(true, on_event.as_ref());
 
     let limiter = BandwidthLimiter::new(opts.bandwidth_limit_kbps);
-    let workers = opts.workers.clamp(1, 16).min(files_total.max(1));
+    let workers = opts.workers.clamp(1, 32).min(files_total.max(1));
     let sem = Arc::new(Semaphore::new(workers));
     let items_for_zip = items.clone();
     let mut handles = Vec::with_capacity(files_total);
@@ -457,9 +469,6 @@ async fn download_one<F: Fn(DownloadEvent)>(
     }
 
     let dest = dest_root.join(&item.rel_path);
-    if let Some(parent) = dest.parent() {
-        tokio::fs::create_dir_all(long_path(parent)).await?;
-    }
     let part = dest.with_file_name(format!(
         "{}.part",
         dest.file_name().unwrap_or_default().to_string_lossy()
@@ -521,6 +530,38 @@ async fn download_one<F: Fn(DownloadEvent)>(
     let max_stream_retries = api.config.retries.max(3);
     let mut attempt = 0usize;
 
+    let mut ranged_done = false;
+    if written == 0
+        && item.size >= 4 * 1024 * 1024
+        && opts.bandwidth_limit_kbps == 0
+        && opts.workers >= 4
+    {
+        if try_ranged_download(
+            api,
+            &dest,
+            &part_lp,
+            &item.key,
+            item.size,
+            state,
+            cancel,
+            on_event,
+        )
+        .await?
+        {
+            written = item.size;
+            ranged_done = true;
+            if opts.verify_md5 {
+                let part_clone = part_lp.clone();
+                hasher = Some(
+                    tokio::task::spawn_blocking(move || hash_file_prefix(&part_clone))
+                        .await
+                        .map_err(|e| StashError::Other(e.to_string()))??,
+                );
+            }
+        }
+    }
+
+    if !ranged_done {
     loop {
         let mut resp = api.open_object(&item.key, written).await?;
         let mut status = resp.status();
@@ -573,7 +614,16 @@ async fn download_one<F: Fn(DownloadEvent)>(
                 .open(&part_lp)
                 .await?
         } else {
-            tokio::fs::File::create(&part_lp).await?
+            match tokio::fs::File::create(&part_lp).await {
+                Ok(f) => f,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    if let Some(parent) = dest.parent() {
+                        tokio::fs::create_dir_all(long_path(parent)).await?;
+                    }
+                    tokio::fs::File::create(&part_lp).await?
+                }
+                Err(err) => return Err(err.into()),
+            }
         };
 
         let mut stream = resp.bytes_stream();
@@ -597,7 +647,6 @@ async fn download_one<F: Fn(DownloadEvent)>(
                                 }
                             }
                             file.write_all(&chunk).await?;
-                            written += len;
                             if let Some(ref mut h) = hasher {
                                 h.update(&chunk);
                             }
@@ -662,6 +711,7 @@ async fn download_one<F: Fn(DownloadEvent)>(
 
         break;
     }
+    }
 
     let fh_size = tokio::fs::metadata(&part_lp).await?.len();
 
@@ -683,6 +733,134 @@ async fn download_one<F: Fn(DownloadEvent)>(
     }
     tokio::fs::rename(&part_lp, &dest_lp).await?;
     Ok((written.max(fh_size), false))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn try_ranged_download<F: Fn(DownloadEvent)>(
+    api: &StashApi,
+    dest: &Path,
+    part_lp: &Path,
+    key: &str,
+    total_size: u64,
+    state: &SharedState,
+    cancel: &CancellationToken,
+    on_event: &F,
+) -> StashResult<bool> {
+    use std::io::{Seek, SeekFrom, Write};
+
+    let std_file = match std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(part_lp)
+    {
+        Ok(f) => f,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(parent) = dest.parent() {
+                let _ = tokio::fs::create_dir_all(long_path(parent)).await;
+            }
+            std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(part_lp)?
+        }
+        Err(err) => return Err(err.into()),
+    };
+    std_file.set_len(total_size)?;
+    let file_arc = Arc::new(std::sync::Mutex::new(std_file));
+
+    let chunks = 4u64;
+    let chunk_size = total_size.div_ceil(chunks);
+    let added_bytes = Arc::new(AtomicU64::new(0));
+
+    let mut futs = Vec::with_capacity(chunks as usize);
+    for i in 0..chunks {
+        let start = i * chunk_size;
+        if start >= total_size {
+            break;
+        }
+        let end = ((i + 1) * chunk_size - 1).min(total_size - 1);
+        let file_arc = file_arc.clone();
+        let added_bytes = added_bytes.clone();
+
+        futs.push(async move {
+            let resp = api.open_object_range(key, start, Some(end)).await?;
+            let status = resp.status();
+            if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+                return Err(StashError::Auth(auth_message(status, b"")));
+            }
+            if status == StatusCode::NOT_FOUND {
+                return Err(StashError::NotFound(format!("{key} vanished from the bucket")));
+            }
+            if status != StatusCode::PARTIAL_CONTENT {
+                return Err(StashError::Other(format!(
+                    "Range request returned HTTP {}",
+                    status.as_u16()
+                )));
+            }
+
+            let mut pos = start;
+            let mut stream = resp.bytes_stream();
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err(StashError::Cancelled),
+                    next = stream.next() => {
+                        match next {
+                            Some(Ok(chunk)) => {
+                                let len = chunk.len() as u64;
+                                if pos + len > end + 1 {
+                                    return Err(StashError::Other("Range chunk overflow".to_string()));
+                                }
+                                {
+                                    let mut guard = file_arc
+                                        .lock()
+                                        .map_err(|_| StashError::Other("File lock poisoned".to_string()))?;
+                                    guard.seek(SeekFrom::Start(pos))?;
+                                    guard.write_all(&chunk)?;
+                                }
+                                pos += len;
+                                added_bytes.fetch_add(len, Ordering::Relaxed);
+                                state.bytes_done.fetch_add(len, Ordering::Relaxed);
+                                state.maybe_emit(false, on_event);
+                            }
+                            Some(Err(err)) => {
+                                return Err(StashError::Network(format!("Stream interrupted: {err}")));
+                            }
+                            None => break,
+                        }
+                    }
+                }
+            }
+            if pos != end + 1 {
+                return Err(StashError::Network(format!(
+                    "Incomplete range chunk ({} of {} bytes)",
+                    pos - start,
+                    end - start + 1
+                )));
+            }
+            Ok::<(), StashError>(())
+        });
+    }
+
+    let res = futures::future::try_join_all(futs).await;
+    drop(file_arc);
+
+    match res {
+        Ok(_) => Ok(true),
+        Err(err) => {
+            let added = added_bytes.load(Ordering::Relaxed);
+            if added > 0 {
+                state.bytes_done.fetch_sub(added, Ordering::Relaxed);
+            }
+            let _ = tokio::fs::remove_file(part_lp).await;
+            match err {
+                StashError::Cancelled | StashError::Auth(_) | StashError::NotFound(_) => Err(err),
+                _ => Ok(false),
+            }
+        }
+    }
 }
 
 fn hash_file_prefix(path: &Path) -> std::io::Result<Md5> {
