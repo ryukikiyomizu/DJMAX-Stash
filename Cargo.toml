@@ -1,6 +1,6 @@
 [package]
 name = "djmax-stash"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2021"
 description = "Native Rust desktop & CLI client for DJMAX Stash (Cloudflare R2 + Zero Trust Access)"
 license = "MIT"
