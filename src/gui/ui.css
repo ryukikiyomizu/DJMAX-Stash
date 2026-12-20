@@ -1719,9 +1719,52 @@ table.sheet-table tbody tr:hover { background: var(--sheet-row-hover); }
 table.sheet-table tbody tr.row-not-in-r2 { background: rgba(221, 137, 141, 0.035); }
 table.sheet-table tbody tr.row-not-in-r2:nth-child(even) { background: rgba(221, 137, 141, 0.065); }
 table.sheet-table tbody tr.row-not-in-r2:hover { background: var(--sheet-row-hover); }
-table.sheet-table th.diff-group-alt,
+table.sheet-table th,
+table.sheet-table td {
+  box-sizing: border-box;
+}
+table.sheet-table th.diff-group-alt {
+  background-color: var(--bg-panel);
+  background-image: linear-gradient(var(--sheet-group-alt), var(--sheet-group-alt));
+}
 table.sheet-table td.diff-group-alt { background: var(--sheet-group-alt); }
 table.sheet-table tbody tr:nth-child(even) td.diff-group-alt { background: var(--sheet-group-alt-even); }
+
+table.sheet-table th.sheet-freeze,
+table.sheet-table td.sheet-freeze {
+  position: sticky;
+}
+table.sheet-table th.sheet-freeze {
+  z-index: 4;
+  background-color: var(--bg-panel);
+}
+table.sheet-table td.sheet-freeze {
+  z-index: 2;
+  background-color: var(--bg-canvas);
+}
+table.sheet-table tbody tr:nth-child(even) td.sheet-freeze {
+  background-color: var(--bg-canvas);
+  background-image: linear-gradient(var(--sheet-row-even), var(--sheet-row-even));
+}
+table.sheet-table tbody tr.row-not-in-r2 td.sheet-freeze {
+  background-color: var(--bg-canvas);
+  background-image: linear-gradient(rgba(221, 137, 141, 0.035), rgba(221, 137, 141, 0.035));
+}
+table.sheet-table tbody tr.row-not-in-r2:nth-child(even) td.sheet-freeze {
+  background-color: var(--bg-canvas);
+  background-image: linear-gradient(rgba(221, 137, 141, 0.065), rgba(221, 137, 141, 0.065));
+}
+table.sheet-table tbody tr:hover td.sheet-freeze {
+  background-color: var(--bg-canvas);
+  background-image: linear-gradient(var(--sheet-row-hover), var(--sheet-row-hover));
+}
+table.sheet-table .sheet-freeze-1 { left: 0; }
+table.sheet-table .sheet-freeze-2 { left: 52px; }
+table.sheet-table .sheet-freeze-3 {
+  left: 162px;
+  border-right: 1px solid var(--border);
+  box-shadow: 3px 0 8px rgba(0, 0, 0, 0.28);
+}
 #view-sheet table.sheet-table td.diff-col .diff-chip.nm { color: var(--sheet-nm); background: var(--sheet-nm-bg); border-color: color-mix(in srgb, var(--sheet-nm) 28%, transparent); }
 #view-sheet table.sheet-table td.diff-col .diff-chip.hd { color: var(--sheet-hd); background: var(--sheet-hd-bg); border-color: color-mix(in srgb, var(--sheet-hd) 28%, transparent); }
 #view-sheet table.sheet-table td.diff-col .diff-chip.mx { color: var(--sheet-mx); background: var(--sheet-mx-bg); border-color: color-mix(in srgb, var(--sheet-mx) 28%, transparent); }

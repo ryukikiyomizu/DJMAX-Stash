@@ -2642,9 +2642,9 @@
 
     head.innerHTML = `
       <tr>
-        <th class="sortable" style="width:52px;" data-sheetsort="id">ID${sortArrow("id")}</th>
-        <th class="sortable" style="width:110px;" data-sheetsort="code">Code${sortArrow("code")}</th>
-        <th class="sortable" style="width:230px;" data-sheetsort="title">Song Name (EN / KR)${sortArrow("title")}</th>
+        <th class="sortable sheet-freeze sheet-freeze-1" style="width:52px;" data-sheetsort="id">ID${sortArrow("id")}</th>
+        <th class="sortable sheet-freeze sheet-freeze-2" style="width:110px;" data-sheetsort="code">Code${sortArrow("code")}</th>
+        <th class="sortable sheet-freeze sheet-freeze-3" style="width:230px;" data-sheetsort="title">Song Name (EN / KR)${sortArrow("title")}</th>
         <th class="sortable" style="width:120px;" data-sheetsort="dlc">DLC${sortArrow("dlc")}</th>
         <th class="sortable" style="width:120px;" data-sheetsort="artist">Artist${sortArrow("artist")}</th>
         ${diffCols.map((c) => `<th class="diff-col ${c.groupStart ? "diff-group-start" : ""} ${c.groupAlt ? "diff-group-alt" : ""}" style="width:44px;">${c.label}</th>`).join("")}
@@ -2676,9 +2676,9 @@
 
         return `
           <tr class="${inR2 ? "" : "row-not-in-r2"}" data-sheet-row="${r.row_index}">
-            <td style="font-family:var(--font-mono);color:var(--fg-secondary);">${r.song_id ?? "—"}</td>
-            <td style="font-family:var(--font-mono);color:var(--fg-muted);">${escapeHtml(r.song_code || "—")}</td>
-            <td title="${escapeHtml(titleMain)}">
+            <td class="sheet-freeze sheet-freeze-1" style="font-family:var(--font-mono);color:var(--fg-secondary);">${r.song_id ?? "—"}</td>
+            <td class="sheet-freeze sheet-freeze-2" style="font-family:var(--font-mono);color:var(--fg-muted);">${escapeHtml(r.song_code || "—")}</td>
+            <td class="sheet-freeze sheet-freeze-3" title="${escapeHtml(titleMain)}">
               <div style="font-weight:500;color:var(--fg-primary);overflow:hidden;text-overflow:ellipsis;">${escapeHtml(titleMain)}</div>
               ${showKr ? `<div style="font-size:10.5px;color:var(--fg-muted);overflow:hidden;text-overflow:ellipsis;">${escapeHtml(r.title_kr)}</div>` : ""}
             </td>
