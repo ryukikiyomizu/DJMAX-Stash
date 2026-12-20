@@ -1598,6 +1598,7 @@ kbd {
 }
 table.sheet-table {
   width: 100%;
+  min-width: 1560px;
   border-collapse: collapse;
   font-size: 11.5px;
   text-align: left;
@@ -1952,6 +1953,23 @@ table.sheet-table tbody tr.row-not-in-r2 { background: rgba(221, 137, 141, 0.03)
 .diff-chip.hd { color: var(--diff-hd); border: 1px solid rgba(227, 179, 92, 0.25); }
 .diff-chip.mx { color: var(--diff-mx); border: 1px solid rgba(224, 123, 127, 0.25); }
 .diff-chip.sc { color: var(--diff-sc); border: 1px solid rgba(180, 139, 242, 0.3); background: rgba(180, 139, 242, 0.08); }
+
+table.sheet-table th.diff-col,
+table.sheet-table td.diff-col {
+  text-align: center;
+  padding: 6px 3px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+table.sheet-table th.diff-group-start,
+table.sheet-table td.diff-group-start {
+  border-left: 1px solid var(--border-subtle);
+}
+table.sheet-table td.diff-col .diff-chip {
+  min-width: 24px;
+  padding: 1px 4px;
+  font-size: 10.5px;
+}
 
 /* ---- Views 5, 6, 7: Library / Transfers / Settings ---- */
 .page-scroll {

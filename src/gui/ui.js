@@ -2620,16 +2620,35 @@
     const sortArrow = (k) =>
       state.sheetSortKey === k ? (state.sheetSortAsc ? " ▲" : " ▼") : "";
 
+    const diffCols = [
+      { key: "b4", sub: "nm", label: "4B NM", cls: "nm", groupStart: true },
+      { key: "b4", sub: "hd", label: "4B HD", cls: "hd", groupStart: false },
+      { key: "b4", sub: "mx", label: "4B MX", cls: "mx", groupStart: false },
+      { key: "b4", sub: "sc", label: "4B SC", cls: "sc", groupStart: false },
+      { key: "b5", sub: "nm", label: "5B NM", cls: "nm", groupStart: true },
+      { key: "b5", sub: "hd", label: "5B HD", cls: "hd", groupStart: false },
+      { key: "b5", sub: "mx", label: "5B MX", cls: "mx", groupStart: false },
+      { key: "b5", sub: "sc", label: "5B SC", cls: "sc", groupStart: false },
+      { key: "b6", sub: "nm", label: "6B NM", cls: "nm", groupStart: true },
+      { key: "b6", sub: "hd", label: "6B HD", cls: "hd", groupStart: false },
+      { key: "b6", sub: "mx", label: "6B MX", cls: "mx", groupStart: false },
+      { key: "b6", sub: "sc", label: "6B SC", cls: "sc", groupStart: false },
+      { key: "b8", sub: "nm", label: "8B NM", cls: "nm", groupStart: true },
+      { key: "b8", sub: "hd", label: "8B HD", cls: "hd", groupStart: false },
+      { key: "b8", sub: "mx", label: "8B MX", cls: "mx", groupStart: false },
+      { key: "b8", sub: "sc", label: "8B SC", cls: "sc", groupStart: false },
+    ];
+
     head.innerHTML = `
       <tr>
-        <th class="sortable" style="width:56px;" data-sheetsort="id">ID${sortArrow("id")}</th>
-        <th class="sortable" style="width:120px;" data-sheetsort="code">Code${sortArrow("code")}</th>
-        <th class="sortable" style="width:260px;" data-sheetsort="title">Song Name (EN / KR)${sortArrow("title")}</th>
-        <th class="sortable" style="width:130px;" data-sheetsort="dlc">DLC${sortArrow("dlc")}</th>
-        <th class="sortable" style="width:136px;" data-sheetsort="artist">Artist${sortArrow("artist")}</th>
-        <th style="width:214px;">Difficulty (4B / 5B / 6B / 8B)</th>
-        <th class="sortable" style="width:126px;" data-sheetsort="r2">R2 Status${sortArrow("r2")}</th>
-        <th style="width:216px;text-align:right;">Actions</th>
+        <th class="sortable" style="width:52px;" data-sheetsort="id">ID${sortArrow("id")}</th>
+        <th class="sortable" style="width:110px;" data-sheetsort="code">Code${sortArrow("code")}</th>
+        <th class="sortable" style="width:230px;" data-sheetsort="title">Song Name (EN / KR)${sortArrow("title")}</th>
+        <th class="sortable" style="width:120px;" data-sheetsort="dlc">DLC${sortArrow("dlc")}</th>
+        <th class="sortable" style="width:120px;" data-sheetsort="artist">Artist${sortArrow("artist")}</th>
+        ${diffCols.map((c) => `<th class="diff-col ${c.groupStart ? "diff-group-start" : ""}" style="width:44px;">${c.label}</th>`).join("")}
+        <th class="sortable" style="width:122px;" data-sheetsort="r2">R2 Status${sortArrow("r2")}</th>
+        <th style="width:206px;text-align:right;">Actions</th>
       </tr>
     `;
 
@@ -2637,29 +2656,16 @@
       .map((r) => {
         const inR2 = isSheetRowInR2(r, state.previewIndex);
         const mx = extractSheetDifficultyMatrix(activeTab.headers, r.cells);
-        const hasStars =
-          mx.b4.stars !== null || mx.b5.stars !== null || mx.b6.stars !== null || mx.b8.stars !== null;
-        const modePeak = (m) => {
-          const vals = [m.nm, m.hd, m.mx, m.sc]
-            .map((v) => (v !== null ? Number(v) : NaN))
-            .filter((n) => Number.isFinite(n) && n > 0);
-          return vals.length ? Math.max(...vals) : null;
-        };
-        const modeTip = (label, m) =>
-          `${label}: NM ${m.nm ?? "—"} / HD ${m.hd ?? "—"} / MX ${m.mx ?? "—"} / SC ${m.sc ?? "—"}`;
-        const b4Val = hasStars ? mx.b4.stars : modePeak(mx.b4);
-        const b5Val = hasStars ? mx.b5.stars : modePeak(mx.b5);
-        const b6Val = hasStars ? mx.b6.stars : modePeak(mx.b6);
-        const b8Val = hasStars ? mx.b8.stars : modePeak(mx.b8);
-        const hasAnyDiff = b4Val !== null || b5Val !== null || b6Val !== null || b8Val !== null;
-        const starsHtml = hasAnyDiff
-          ? `<div class="star-strip">
-              <span class="star-pill" title="${escapeHtml(modeTip("4B", mx.b4))}">4B <b>${escapeHtml(b4Val ?? "—")}</b></span>
-              <span class="star-pill" title="${escapeHtml(modeTip("5B", mx.b5))}">5B <b>${escapeHtml(b5Val ?? "—")}</b></span>
-              <span class="star-pill" title="${escapeHtml(modeTip("6B", mx.b6))}">6B <b>${escapeHtml(b6Val ?? "—")}</b></span>
-              <span class="star-pill" title="${escapeHtml(modeTip("8B", mx.b8))}">8B <b>${escapeHtml(b8Val ?? "—")}</b></span>
-            </div>`
-          : `<span style="color:var(--fg-muted);font-family:var(--font-mono);font-size:11px;">No charts</span>`;
+        const diffCellsHtml = diffCols
+          .map((c) => {
+            const val = mx[c.key] ? mx[c.key][c.sub] : null;
+            const inner =
+              val !== null
+                ? `<span class="diff-chip ${c.cls}">${escapeHtml(val)}</span>`
+                : '<span style="color:var(--fg-muted);">—</span>';
+            return `<td class="diff-col ${c.groupStart ? "diff-group-start" : ""}">${inner}</td>`;
+          })
+          .join("");
 
         const titleMain = r.title_en || r.title_kr || "(Untitled)";
         const showKr = r.title_kr && r.title_kr !== titleMain;
@@ -2677,7 +2683,7 @@
             </td>
             <td style="color:var(--fg-secondary);" title="${escapeHtml(r.dlc)}">${escapeHtml(r.dlc || "—")}</td>
             <td style="color:var(--fg-secondary);" title="${escapeHtml(r.artist)}">${escapeHtml(r.artist || "—")}</td>
-            <td>${starsHtml}</td>
+            ${diffCellsHtml}
             <td>${r2Badge}</td>
             <td style="text-align:right;">
               <div style="display:inline-flex;gap:6px;">
