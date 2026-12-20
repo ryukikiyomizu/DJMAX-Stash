@@ -25,6 +25,32 @@ pub struct Song {
     pub chart_prefix: Option<String>,
     pub chart_dir: Option<String>,
     pub subfolders: Vec<String>,
+    #[serde(default)]
+    pub song_id_num: Option<u32>,
+    #[serde(default)]
+    pub preview_prefix: Option<String>,
+    #[serde(default)]
+    pub has_preview: bool,
+}
+
+/// Extract a trailing `[123]` numeric song ID from a song folder/title string.
+pub fn parse_song_id_num(title: &str) -> Option<u32> {
+    let trimmed = title.trim().trim_end_matches('/');
+    let rest = trimmed.strip_suffix(']')?;
+    let (_, digits) = rest.rsplit_once('[')?;
+    let digits = digits.trim();
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<u32>().ok()
+}
+
+pub fn is_full_video_key(key: &str) -> bool {
+    let ext = name_from_key(key)
+        .rsplit_once('.')
+        .map(|(_, e)| e.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    matches!(ext.as_str(), "mp4" | "avi" | "mov" | "mkv" | "bik")
 }
 
 impl Song {
@@ -34,6 +60,10 @@ impl Song {
 
     pub fn id(&self) -> String {
         format!("{}/{}", self.dlc, self.title)
+    }
+
+    pub fn song_id_num(&self) -> Option<u32> {
+        self.song_id_num.or_else(|| parse_song_id_num(&self.title))
     }
 }
 
@@ -67,6 +97,7 @@ impl DownloadItem {
 pub enum PlanKind {
     Songs,
     SongFolder,
+    Previews,
     Assets,
     Dlc,
     Folder,
@@ -89,6 +120,7 @@ impl DownloadPlan {
         match self.kind {
             PlanKind::Songs => format!("Songs ({})", self.label),
             PlanKind::SongFolder => format!("Full song folder ({})", self.label),
+            PlanKind::Previews => format!("Previews ({})", self.label),
             PlanKind::Assets => format!("Assets ({})", self.label),
             PlanKind::Dlc => format!("DLC - assets + songs ({})", self.label),
             PlanKind::Folder => format!("Folder ({})", self.label),
@@ -104,6 +136,19 @@ impl DownloadPlan {
             } else {
                 PlanKind::Songs
             },
+            label,
+            dlcs: Vec::new(),
+            songs,
+            prefixes: Vec::new(),
+            files: Vec::new(),
+            include_songs: true,
+        }
+    }
+
+    pub fn previews_of(songs: Vec<Song>) -> Self {
+        let label = summarize_names(songs.iter().map(|s| s.title.as_str()).collect());
+        Self {
+            kind: PlanKind::Previews,
             label,
             dlcs: Vec::new(),
             songs,
@@ -324,16 +369,22 @@ impl StashBrowser {
             let mut sub_names = Vec::with_capacity(sub_folders.len());
             let mut chart_prefix = None;
             let mut chart_dir = None;
+            let mut preview_prefix = None;
 
             for full in sub_folders {
                 let sub_name = name_from_key(&full).to_string();
-                if chart_prefix.is_none() && chart_norms.contains(&norm_key(&sub_name)) {
-                    chart_prefix = Some(full);
+                let nk = norm_key(&sub_name);
+                if chart_prefix.is_none() && chart_norms.contains(&nk) {
+                    chart_prefix = Some(full.clone());
                     chart_dir = Some(sub_name.clone());
+                } else if preview_prefix.is_none() && nk == "preview" {
+                    preview_prefix = Some(full.clone());
                 }
                 sub_names.push(sub_name);
             }
             sub_names.sort_by(|a, b| natural_cmp(a, b));
+            let has_preview = preview_prefix.is_some();
+            let song_id_num = parse_song_id_num(&title);
 
             songs.push(Song {
                 dlc: dlc.name.clone(),
@@ -342,6 +393,9 @@ impl StashBrowser {
                 chart_prefix,
                 chart_dir,
                 subfolders: sub_names,
+                song_id_num,
+                preview_prefix,
+                has_preview,
             });
         }
         songs.sort_by(|a, b| natural_cmp(&a.title, &b.title));
@@ -503,6 +557,7 @@ impl StashBrowser {
                 let whole = matches!(plan.kind, PlanKind::SongFolder);
                 self.plan_songs(&plan.songs, whole, &mut on_progress).await
             }
+            PlanKind::Previews => self.plan_previews(&plan.songs, &mut on_progress).await,
             PlanKind::Assets => self.plan_dlc(&plan.dlcs, false, &mut on_progress).await,
             PlanKind::Dlc => {
                 self.plan_dlc(&plan.dlcs, plan.include_songs, &mut on_progress)
@@ -545,15 +600,50 @@ impl StashBrowser {
                 song.chart_prefix.as_deref().unwrap_or(song.prefix.as_str())
             };
             let objs = self.api.list_objects(prefix).await?;
-            let count = objs.len();
+            let mut count = 0usize;
             for obj in objs {
+                if !include_mv && is_full_video_key(&obj.key) {
+                    continue;
+                }
                 if seen.insert(obj.key.clone()) {
                     if let Some(item) = self.make_download_item(&obj) {
+                        count += 1;
                         items.push(item);
                     }
                 }
             }
             on_progress(items.len(), format!("{} ({count} files)", song.title));
+        }
+        Ok(items)
+    }
+
+    pub async fn plan_previews<F>(
+        &self,
+        songs: &[Song],
+        on_progress: &mut F,
+    ) -> StashResult<Vec<DownloadItem>>
+    where
+        F: FnMut(usize, String),
+    {
+        let mut items = Vec::new();
+        let mut seen = HashSet::new();
+
+        for song in songs {
+            let Some(ref preview_prefix) = song.preview_prefix else {
+                on_progress(items.len(), format!("{} (no preview folder)", song.title));
+                continue;
+            };
+            let objs = self.api.list_objects(preview_prefix).await?;
+            let mut count = 0usize;
+            for obj in objs {
+                if seen.insert(obj.key.clone()) {
+                    if let Some(item) = self.make_download_item(&obj) {
+                        count += 1;
+                        items.push(item);
+                    }
+                }
+            }
+            on_progress(items.len(), format!("{} ({count} preview files)", song.title));
         }
         Ok(items)
     }
@@ -768,4 +858,88 @@ async fn guess_song_dir(api: &StashApi, dlc_prefix: &str, fallback: &str) -> Str
         }
     }
     fallback.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::demo::{spawn_mock_server, DemoObject};
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn test_parse_song_id_num_and_video_ext() {
+        assert_eq!(parse_song_id_num("AI[UE]OON [737]"), Some(737));
+        assert_eq!(
+            parse_song_id_num("atashidesu (feat. Hatsune Miku) - Sobrem [850]/"),
+            Some(850)
+        );
+        assert_eq!(parse_song_id_num("No Id Here"), None);
+        assert_eq!(parse_song_id_num("Bad [abc]"), None);
+
+        assert!(is_full_video_key("By_DLC/V Stage/Songs/X/Chart and OGG/x.mp4"));
+        assert!(is_full_video_key("a/b/c.MKV"));
+        assert!(is_full_video_key("a/b/c.bik"));
+        assert!(!is_full_video_key("a/b/Preview/x_preview.webm"));
+        assert!(!is_full_video_key("a/b/Chart and OGG/x.ogg"));
+    }
+
+    #[tokio::test]
+    async fn test_plan_songs_excludes_mv_inside_chart_folder() {
+        let mut objs = BTreeMap::new();
+        for key in [
+            "djmax/By_DLC/V Stage/Songs/Test [850]/Chart and OGG/test.ogg",
+            "djmax/By_DLC/V Stage/Songs/Test [850]/Chart and OGG/test_4b_nm.pt",
+            "djmax/By_DLC/V Stage/Songs/Test [850]/Chart and OGG/test.mp4",
+            "djmax/By_DLC/V Stage/Songs/Test [850]/Preview/eyecatch.png",
+            "djmax/By_DLC/V Stage/Songs/Test [850]/Preview/test_preview.webm",
+        ] {
+            objs.insert(
+                key.to_string(),
+                DemoObject {
+                    data: b"demo".to_vec(),
+                    etag: "fe01ce2a7fbac8fafaed7c982a04e229".to_string(),
+                },
+            );
+        }
+        let srv = spawn_mock_server("127.0.0.1:0", "tok", "djmax/", objs)
+            .await
+            .unwrap();
+        let cfg = Config {
+            api_url: srv.url,
+            token: srv.token,
+            ..Config::default()
+        }
+        .normalised();
+        let browser = StashBrowser::new(StashApi::new(cfg).await.unwrap());
+        let dlcs = browser.dlcs(true).await.unwrap();
+        let songs = browser.songs(&dlcs[0], true).await.unwrap();
+        assert_eq!(songs.len(), 1);
+        assert_eq!(songs[0].song_id_num, Some(850));
+        assert!(songs[0].has_preview);
+        assert!(songs[0].preview_prefix.is_some());
+
+        // Chart + OGG only -> excludes .mp4 inside Chart and OGG/ and excludes Preview/
+        let chart_only = browser
+            .plan(&DownloadPlan::songs_of(songs.clone(), false), |_, _| {})
+            .await
+            .unwrap();
+        assert_eq!(chart_only.len(), 2);
+        assert!(!chart_only.iter().any(|i| i.key.ends_with(".mp4")));
+
+        // Songs + MV -> includes Chart and OGG/*.mp4 and Preview/*
+        let full = browser
+            .plan(&DownloadPlan::songs_of(songs.clone(), true), |_, _| {})
+            .await
+            .unwrap();
+        assert_eq!(full.len(), 5);
+        assert!(full.iter().any(|i| i.key.ends_with(".mp4")));
+
+        // Previews only -> includes Preview/*
+        let previews = browser
+            .plan(&DownloadPlan::previews_of(songs), |_, _| {})
+            .await
+            .unwrap();
+        assert_eq!(previews.len(), 2);
+        assert!(previews.iter().all(|i| i.key.contains("/Preview/")));
+    }
 }

@@ -1,4 +1,5 @@
 pub mod api;
+pub mod assets;
 pub mod auth;
 pub mod browser;
 pub mod config;
@@ -6,4 +7,5 @@ pub mod demo;
 pub mod downloader;
 pub mod error;
 pub mod library;
+pub mod sheet;
 pub mod util;

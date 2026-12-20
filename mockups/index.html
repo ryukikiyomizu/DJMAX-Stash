@@ -1,0 +1,2931 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DJMAX Stash — UI Overhaul Mockup</title>
+  <style>
+    :root {
+      --bg-canvas: #0c0d10;
+      --bg-panel: #111318;
+      --bg-elevated: #161920;
+      --bg-input: #14171e;
+      --bg-hover: #191d26;
+      --bg-selected: #1e2431;
+      --bg-checked: #18202c;
+
+      --border: #222631;
+      --border-subtle: #1b1e27;
+      --border-focus: #3b4559;
+
+      --fg-primary: #eceef3;
+      --fg-secondary: #949cad;
+      --fg-muted: #626a7a;
+
+      --cta-bg: #eceef3;
+      --cta-bg-hover: #d8dce6;
+      --cta-fg: #0c0d10;
+
+      --accent-line: #7aa8e8;
+      --accent-soft: rgba(122, 168, 232, 0.14);
+
+      --badge-ok-bg: #12231a;
+      --badge-ok-border: #1e3b2c;
+      --badge-ok-fg: #84cda3;
+
+      --badge-warn-bg: #251e12;
+      --badge-warn-border: #41341d;
+      --badge-warn-fg: #dec07a;
+
+      --badge-miss-bg: #16181e;
+      --badge-miss-border: #242833;
+      --badge-miss-fg: #7b8292;
+
+      --badge-err-bg: #271618;
+      --badge-err-border: #452529;
+      --badge-err-fg: #dd898d;
+
+      --diff-nm: #6bc49c;
+      --diff-hd: #e3b35c;
+      --diff-mx: #e07b7f;
+      --diff-sc: #b48bf2;
+
+      --row-h: 34px;
+      --insp-row-h: 27px;
+
+      --font-sans: 'Geist', 'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-mono: 'Geist Mono', 'Cascadia Mono', 'Consolas', ui-monospace, monospace;
+      --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg-canvas);
+      color: var(--fg-primary);
+      font-family: var(--font-sans);
+      font-size: 12.5px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+    }
+
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb {
+      background: #252a36;
+      border-radius: 4px;
+      border: 2px solid transparent;
+      background-clip: padding-box;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #363d4e;
+      border: 2px solid transparent;
+      background-clip: padding-box;
+    }
+
+    .app-shell {
+      display: flex;
+      flex-direction: column;
+      width: 100vw;
+      height: 100vh;
+      background: var(--bg-canvas);
+    }
+
+    /* ---- Top Utility Bar ---- */
+    .topbar {
+      height: 44px;
+      min-height: 44px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 0 12px;
+      background: var(--bg-panel);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .icon-btn {
+      width: 28px;
+      height: 28px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: 1px solid transparent;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--fg-secondary);
+      cursor: pointer;
+    }
+    .icon-btn:hover:not(:disabled) {
+      background: var(--bg-hover);
+      color: var(--fg-primary);
+      border-color: var(--border);
+    }
+    .icon-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding-right: 4px;
+    }
+    .brand-mark {
+      width: 20px;
+      height: 20px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: 1px solid var(--border-focus);
+      border-radius: 5px;
+      background: linear-gradient(145deg, #1b202b, #12151c);
+      color: var(--accent-line);
+    }
+    .brand-title {
+      font-weight: 600;
+      font-size: 13px;
+      letter-spacing: -0.01em;
+      color: var(--fg-primary);
+      white-space: nowrap;
+    }
+
+    .conn-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 24px;
+      padding: 0 10px;
+      border-radius: 9999px;
+      border: 1px solid var(--border);
+      background: var(--bg-elevated);
+      font-size: 11px;
+      color: var(--fg-secondary);
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    .status-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--badge-ok-fg);
+      flex-shrink: 0;
+    }
+
+    .search-wrap {
+      position: relative;
+      flex: 1;
+      max-width: 310px;
+      min-width: 170px;
+      display: flex;
+      align-items: center;
+    }
+    .search-icon {
+      position: absolute;
+      left: 9px;
+      color: var(--fg-muted);
+      pointer-events: none;
+    }
+    .search-input {
+      width: 100%;
+      height: 28px;
+      padding: 0 58px 0 28px;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      color: var(--fg-primary);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      outline: none;
+      user-select: text;
+    }
+    .search-input::placeholder { color: var(--fg-muted); }
+    .search-input:focus { border-color: var(--border-focus); }
+    .search-hint {
+      position: absolute;
+      right: 7px;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    kbd {
+      display: inline-block;
+      padding: 1px 5px;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      line-height: 1.3;
+      color: var(--fg-muted);
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 3px;
+    }
+
+    .filter-pills {
+      display: inline-flex;
+      align-items: center;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .filter-pill {
+      height: 22px;
+      padding: 0 8px;
+      border: none;
+      border-radius: 3px;
+      background: transparent;
+      color: var(--fg-secondary);
+      font-family: var(--font-sans);
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .filter-pill:hover { color: var(--fg-primary); }
+    .filter-pill.active {
+      background: var(--bg-selected);
+      color: var(--fg-primary);
+    }
+
+    .toggle-chip {
+      height: 26px;
+      padding: 0 9px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      background: var(--bg-input);
+      color: var(--fg-secondary);
+      font-family: var(--font-sans);
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .toggle-chip .chip-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--fg-muted);
+    }
+    .toggle-chip.on {
+      border-color: var(--badge-ok-border);
+      background: var(--badge-ok-bg);
+      color: var(--badge-ok-fg);
+    }
+    .toggle-chip.on .chip-dot { background: var(--badge-ok-fg); }
+
+    .topbar-spacer { flex: 1; }
+    .topbar-actions { display: flex; align-items: center; gap: 6px; }
+
+    /* ---- Buttons ---- */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 28px;
+      padding: 0 10px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      background: var(--bg-elevated);
+      color: var(--fg-primary);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .btn:hover:not(:disabled) {
+      background: var(--bg-hover);
+      border-color: var(--border-focus);
+    }
+    .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    .btn-sm { height: 24px; padding: 0 8px; font-size: 11px; }
+    .btn-xs { height: 22px; padding: 0 7px; font-size: 10.5px; }
+    .btn-primary {
+      background: var(--cta-bg);
+      color: var(--cta-fg);
+      border-color: var(--cta-bg);
+      font-weight: 600;
+    }
+    .btn-primary:hover:not(:disabled) {
+      background: var(--cta-bg-hover);
+      border-color: var(--cta-bg-hover);
+    }
+    .btn-accent {
+      background: rgba(122, 168, 232, 0.14);
+      border-color: rgba(122, 168, 232, 0.4);
+      color: #b9d4f7;
+    }
+    .btn-accent:hover:not(:disabled) {
+      background: rgba(122, 168, 232, 0.22);
+      border-color: rgba(122, 168, 232, 0.65);
+    }
+    .btn-ghost {
+      background: transparent;
+      border-color: transparent;
+      color: var(--fg-secondary);
+      padding: 0 7px;
+      height: 24px;
+      font-size: 11.5px;
+    }
+    .btn-ghost:hover:not(:disabled) {
+      background: var(--bg-hover);
+      color: var(--fg-primary);
+    }
+    .btn-danger {
+      background: var(--badge-err-bg);
+      color: var(--badge-err-fg);
+      border-color: var(--badge-err-border);
+    }
+
+    /* ---- Main Shell Body ---- */
+    .main-body {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: row;
+      overflow: hidden;
+    }
+
+    .nav-rail {
+      width: 192px;
+      min-width: 192px;
+      background: var(--bg-panel);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      padding: 8px 6px;
+      gap: 2px;
+    }
+    .nav-section-label {
+      padding: 8px 9px 3px;
+      font-size: 9.5px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--fg-muted);
+    }
+    .nav-item {
+      height: 32px;
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 0 9px;
+      border: 1px solid transparent;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--fg-secondary);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      text-align: left;
+    }
+    .nav-item:hover {
+      background: var(--bg-hover);
+      color: var(--fg-primary);
+    }
+    .nav-item.active {
+      background: var(--bg-selected);
+      border-color: var(--border);
+      color: var(--fg-primary);
+    }
+    .nav-item svg { flex-shrink: 0; }
+    .nav-label {
+      flex: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .nav-count {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 9999px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      color: var(--fg-secondary);
+    }
+    .nav-count.warn {
+      background: var(--badge-warn-bg);
+      border-color: var(--badge-warn-border);
+      color: var(--badge-warn-fg);
+    }
+    .nav-spacer { flex: 1; }
+    .nav-foot {
+      padding: 8px 8px 2px;
+      border-top: 1px solid var(--border-subtle);
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--fg-muted);
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    /* ---- Split View Container + Shared Right-Hand Contents Pane ---- */
+    .workspace-shell {
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+      display: flex;
+      flex-direction: row;
+      overflow: hidden;
+    }
+
+    .view-stack {
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .view-panel {
+      display: none;
+      flex: 1;
+      min-height: 0;
+      min-width: 0;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .view-panel.active { display: flex; }
+
+    .resizer-v {
+      width: 5px;
+      cursor: col-resize;
+      background: transparent;
+      border-left: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .resizer-v.hidden, .inspector-pane.hidden { display: none; }
+
+    .inspector-pane {
+      width: 405px;
+      min-width: 360px;
+      max-width: 460px;
+      display: flex;
+      flex-direction: column;
+      background: var(--bg-panel);
+      min-height: 0;
+      flex-shrink: 0;
+    }
+
+    /* ---- Pane Subbar / View Header ---- */
+    .pane-subbar, .view-header {
+      height: 40px;
+      min-height: 40px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 0 12px;
+      background: var(--bg-panel);
+      border-bottom: 1px solid var(--border);
+    }
+    .view-header { height: 44px; min-height: 44px; padding: 0 14px; }
+    .subbar-left, .subbar-right, .view-header-left, .view-header-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .subbar-left { flex: 1; }
+    .view-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--fg-primary);
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+    }
+    .view-sub {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--fg-muted);
+      white-space: nowrap;
+    }
+
+    .breadcrumbs {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      min-width: 0;
+      overflow: hidden;
+    }
+    .crumb {
+      border: none;
+      background: transparent;
+      color: var(--fg-secondary);
+      font-family: var(--font-sans);
+      font-size: 11.5px;
+      padding: 2px 5px;
+      border-radius: 3px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .crumb.current { color: var(--fg-primary); font-weight: 500; }
+    .crumb-sep { color: var(--fg-muted); font-size: 11px; }
+
+    .select-sm {
+      height: 25px;
+      padding: 0 8px;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      color: var(--fg-secondary);
+      font-family: var(--font-sans);
+      font-size: 11px;
+      outline: none;
+    }
+
+    /* ---- Status Badges ---- */
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      height: 18px;
+      padding: 0 7px;
+      border-radius: 9999px;
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+    .badge-downloaded { background: var(--badge-ok-bg); border-color: var(--badge-ok-border); color: var(--badge-ok-fg); }
+    .badge-partial { background: var(--badge-warn-bg); border-color: var(--badge-warn-border); color: var(--badge-warn-fg); }
+    .badge-missing { background: var(--badge-miss-bg); border-color: var(--badge-miss-border); color: var(--badge-miss-fg); }
+    .badge-notr2 { background: var(--badge-err-bg); border-color: var(--badge-err-border); color: var(--badge-err-fg); }
+    .badge-accent { background: rgba(122, 168, 232, 0.14); border-color: rgba(122, 168, 232, 0.35); color: #b9d4f7; }
+
+    /* ---- Tree View ---- */
+    .tree-columns {
+      height: 26px;
+      min-height: 26px;
+      display: grid;
+      grid-template-columns: minmax(220px, 1fr) 86px 116px 76px;
+      align-items: center;
+      padding: 0 12px 0 10px;
+      border-bottom: 1px solid var(--border-subtle);
+      background: var(--bg-canvas);
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--fg-muted);
+    }
+    .col-right { text-align: right; }
+
+    .tree-scroll {
+      flex: 1;
+      overflow-y: auto;
+      overflow-x: hidden;
+      min-height: 0;
+    }
+
+    .tree-row {
+      height: var(--row-h);
+      display: grid;
+      grid-template-columns: minmax(220px, 1fr) 86px 116px 76px;
+      align-items: center;
+      padding: 0 12px 0 8px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.02);
+      border-left: 2px solid transparent;
+    }
+    .tree-row:hover { background: var(--bg-hover); }
+    .tree-row.checked { background: var(--bg-checked); }
+    .tree-row.focused {
+      background: var(--bg-selected);
+      border-left-color: var(--accent-line);
+    }
+    .tree-row[data-kind="dlc"] { height: 38px; }
+
+    .tree-cell-name {
+      display: flex;
+      align-items: center;
+      min-width: 0;
+      gap: 7px;
+      padding-right: 8px;
+    }
+
+    .tree-expander {
+      width: 16px;
+      height: 16px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--fg-muted);
+      border-radius: 3px;
+      flex-shrink: 0;
+      cursor: pointer;
+    }
+    .tree-expander.leaf { visibility: hidden; }
+    .tree-expander.open svg { transform: rotate(90deg); }
+
+    .chk {
+      width: 14px;
+      height: 14px;
+      border: 1px solid #384052;
+      border-radius: 3px;
+      background: var(--bg-input);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      cursor: pointer;
+    }
+    .chk.on, .chk.mixed {
+      background: var(--cta-bg);
+      border-color: var(--cta-bg);
+      color: var(--cta-fg);
+    }
+
+    .dlc-thumb {
+      width: 48px;
+      height: 27px;
+      border-radius: 3px;
+      border: 1px solid var(--border);
+      background: var(--bg-elevated);
+      overflow: hidden;
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+    }
+    .dlc-thumb img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .dlc-monogram {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      color: #dfe4ef;
+      background: linear-gradient(135deg, #212633 0%, #14171f 100%);
+    }
+
+    .node-icon {
+      width: 15px;
+      height: 15px;
+      color: var(--fg-secondary);
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .node-label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--fg-primary);
+      font-size: 12.5px;
+    }
+    .tree-row[data-kind="dlc"] .node-label { font-weight: 600; }
+    .tree-row[data-kind="folder"] .node-label,
+    .tree-row[data-kind="songs_container"] .node-label { color: #cfd4e0; }
+
+    /* Click-only song name link */
+    .song-name-link {
+      background: none;
+      border: none;
+      padding: 1px 4px;
+      margin: -1px -4px;
+      border-radius: 4px;
+      color: var(--fg-primary);
+      font: inherit;
+      text-align: left;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      cursor: pointer;
+      max-width: 100%;
+    }
+    .song-name-link:hover {
+      color: #ffffff;
+      background: rgba(122, 168, 232, 0.14);
+      text-decoration: underline;
+      text-underline-offset: 2px;
+      text-decoration-color: rgba(122, 168, 232, 0.65);
+    }
+    .song-name-link.active-insp {
+      color: #c6defd;
+      background: rgba(122, 168, 232, 0.18);
+      font-weight: 600;
+    }
+
+    .song-id-chip {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--fg-muted);
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      padding: 0 4px;
+      flex-shrink: 0;
+    }
+
+    .tree-cell-info {
+      font-size: 11px;
+      color: var(--fg-secondary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      padding-right: 6px;
+    }
+    .tree-cell-size {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 11px;
+      color: var(--fg-secondary);
+      text-align: right;
+      white-space: nowrap;
+    }
+
+    /* ---- Inspector Pane (Idle + Populated Song + Populated Gear) ---- */
+    .insp-idle-state {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 28px 24px;
+      text-align: center;
+      background: var(--bg-canvas);
+      border-bottom: 1px solid var(--border);
+    }
+    .insp-idle-icon {
+      width: 44px;
+      height: 44px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg-panel);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--fg-secondary);
+      margin-bottom: 12px;
+    }
+    .insp-idle-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--fg-primary);
+      margin-bottom: 6px;
+    }
+    .insp-idle-sub {
+      font-size: 11.5px;
+      color: var(--fg-muted);
+      max-width: 270px;
+      line-height: 1.5;
+      margin-bottom: 14px;
+    }
+    .insp-idle-hints {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      width: 100%;
+      max-width: 280px;
+    }
+    .insp-hint-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 10px;
+      border-radius: 5px;
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-panel);
+      font-size: 11px;
+      color: var(--fg-secondary);
+    }
+
+    .insp-populated {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .insp-hero {
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-panel);
+    }
+    .insp-eyecatch-wrap {
+      position: relative;
+      width: 100%;
+      height: 152px;
+      border-radius: 6px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: #090a0d;
+      margin-bottom: 8px;
+    }
+    .insp-eyecatch-wrap img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .insp-eyecatch-overlay {
+      position: absolute;
+      inset: auto 0 0 0;
+      padding: 18px 10px 8px;
+      background: linear-gradient(to top, rgba(9, 10, 13, 0.92), rgba(9, 10, 13, 0));
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .insp-kind-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 3px;
+    }
+    .inspector-kind {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--accent-line);
+    }
+    .inspector-title {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--fg-primary);
+      letter-spacing: -0.01em;
+      line-height: 1.3;
+    }
+    .inspector-sub {
+      font-size: 11.5px;
+      color: var(--fg-secondary);
+      margin-top: 2px;
+    }
+    .inspector-path {
+      margin-top: 6px;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--fg-muted);
+      word-break: break-all;
+      background: var(--bg-canvas);
+      border: 1px solid var(--border-subtle);
+      border-radius: 4px;
+      padding: 4px 7px;
+      user-select: text;
+    }
+
+    /* Preview Audio/Video Player */
+    .preview-player {
+      margin-top: 9px;
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg-elevated);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .preview-player-top {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .play-circle {
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      border: 1px solid var(--border-focus);
+      background: var(--cta-bg);
+      color: var(--cta-fg);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .preview-track {
+      flex: 1;
+      height: 4px;
+      border-radius: 999px;
+      background: var(--bg-canvas);
+      overflow: hidden;
+      position: relative;
+    }
+    .preview-track-fill {
+      width: 38%;
+      height: 100%;
+      background: var(--accent-line);
+    }
+    .preview-time {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--fg-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+    .media-switch {
+      display: inline-flex;
+      background: var(--bg-canvas);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 1px;
+      gap: 1px;
+    }
+    .media-switch button {
+      border: none;
+      background: transparent;
+      color: var(--fg-muted);
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      padding: 2px 6px;
+      border-radius: 3px;
+      cursor: pointer;
+    }
+    .media-switch button.active {
+      background: var(--bg-selected);
+      color: var(--fg-primary);
+    }
+
+    .inspector-files-wrap {
+      flex: 1;
+      min-height: 110px;
+      display: flex;
+      flex-direction: column;
+      background: var(--bg-canvas);
+      border-bottom: 1px solid var(--border);
+      overflow: hidden;
+    }
+    .inspector-files-bar {
+      height: 28px;
+      min-height: 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 12px;
+      border-bottom: 1px solid var(--border-subtle);
+      background: var(--bg-panel);
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--fg-muted);
+    }
+    .inspector-files-list {
+      flex: 1;
+      overflow-y: auto;
+    }
+    .insp-group-hdr {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 12px;
+      background: #13161c;
+      border-bottom: 1px solid var(--border-subtle);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 600;
+      color: #cfd6e4;
+      position: sticky;
+      top: 0;
+      z-index: 2;
+    }
+    .insp-row {
+      height: var(--insp-row-h);
+      display: grid;
+      grid-template-columns: 20px minmax(110px, 1fr) auto 64px;
+      align-items: center;
+      gap: 6px;
+      padding: 0 12px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.02);
+      font-size: 11px;
+    }
+    .insp-row:hover { background: var(--bg-hover); }
+    .insp-name {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--fg-primary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .insp-size {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 10.5px;
+      color: var(--fg-secondary);
+      text-align: right;
+    }
+
+    .actions-card {
+      padding: 10px 12px;
+      background: var(--bg-panel);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      flex-shrink: 0;
+    }
+    .actions-section-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--fg-muted);
+    }
+    .selection-summary {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--fg-secondary);
+      text-transform: none;
+      letter-spacing: 0;
+    }
+    .actions-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+    }
+    .actions-row-top {
+      grid-column: 1 / -1;
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 6px;
+    }
+    .dest-row {
+      display: grid;
+      grid-template-columns: 1fr auto 60px;
+      gap: 6px;
+      align-items: center;
+    }
+    .text-input, .select-input {
+      height: 27px;
+      padding: 0 8px;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      color: var(--fg-primary);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      outline: none;
+    }
+    .text-input { width: 100%; }
+
+    /* ---- View 2: Songs Catalog (Grid + Compact) ---- */
+    .catalog-scroll {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 14px;
+      background: var(--bg-canvas);
+    }
+    .catalog-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(238px, 1fr));
+      gap: 12px;
+    }
+    .song-card {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      transition: border-color 140ms var(--ease-out);
+    }
+    .song-card:hover { border-color: var(--border-focus); }
+    .song-card.inspected { border-color: var(--accent-line); box-shadow: 0 0 0 1px rgba(122, 168, 232, 0.25); }
+    .song-card-media {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      background: #0a0b0e;
+      overflow: hidden;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .song-card-media img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .song-card-fallback {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      background: radial-gradient(circle at 25% 20%, #242b3d 0%, #12151c 70%);
+      color: #c6d0e3;
+      font-family: var(--font-mono);
+    }
+    .song-card-fallback .mono-big { font-size: 18px; font-weight: 700; letter-spacing: 0.06em; }
+    .song-card-fallback .mono-sub { font-size: 9.5px; color: var(--fg-muted); }
+
+    .card-top-badges {
+      position: absolute;
+      top: 7px;
+      left: 7px;
+      right: 7px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      pointer-events: none;
+    }
+    .card-top-badges .chk { pointer-events: auto; background: rgba(12, 13, 16, 0.86); }
+    .card-source-tag {
+      position: absolute;
+      bottom: 6px;
+      left: 7px;
+      padding: 1px 6px;
+      border-radius: 3px;
+      background: rgba(12, 13, 16, 0.82);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      color: #cfd6e4;
+    }
+    .card-play-btn {
+      position: absolute;
+      bottom: 6px;
+      right: 7px;
+      height: 22px;
+      padding: 0 7px;
+      border-radius: 4px;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      background: rgba(12, 13, 16, 0.85);
+      color: var(--fg-primary);
+      font-size: 10.5px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      cursor: pointer;
+    }
+    .card-play-btn:hover { background: var(--cta-bg); color: var(--cta-fg); }
+
+    .song-card-body {
+      padding: 10px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      flex: 1;
+    }
+    .song-card-title-row {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .song-card-title-row .song-name-link {
+      font-weight: 600;
+      font-size: 12.5px;
+      white-space: normal;
+      display: -webkit-box;
+      -webkit-line-clamp: 1;
+      -webkit-box-orient: vertical;
+    }
+    .song-card-artist {
+      font-size: 11px;
+      color: var(--fg-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .song-card-foot {
+      margin-top: auto;
+      padding-top: 6px;
+      border-top: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 10.5px;
+      color: var(--fg-muted);
+    }
+
+    .seg-toggle {
+      display: inline-flex;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .seg-toggle button {
+      border: none;
+      background: transparent;
+      color: var(--fg-secondary);
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 3px;
+      cursor: pointer;
+      height: 22px;
+    }
+    .seg-toggle button.active {
+      background: var(--bg-selected);
+      color: var(--fg-primary);
+      font-weight: 500;
+    }
+
+    .catalog-table-head, .catalog-compact-row {
+      display: grid;
+      grid-template-columns: 30px 56px 64px minmax(180px, 1.4fr) minmax(110px, 0.8fr) 120px 88px 82px;
+      align-items: center;
+      gap: 8px;
+      padding: 0 14px;
+    }
+    .catalog-table-head {
+      height: 28px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-panel);
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--fg-muted);
+    }
+    .catalog-compact-row {
+      height: 36px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.02);
+    }
+    .catalog-compact-row:hover { background: var(--bg-hover); }
+
+    /* ---- View 3: Sheet (Read-Only Excel Viewer) ---- */
+    .sheet-tabs-bar {
+      height: 36px;
+      min-height: 36px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 14px;
+      background: var(--bg-canvas);
+      border-bottom: 1px solid var(--border);
+      gap: 10px;
+    }
+    .sheet-tabs { display: flex; align-items: center; gap: 4px; }
+    .sheet-tab {
+      height: 26px;
+      padding: 0 10px;
+      border-radius: 4px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--fg-secondary);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .sheet-tab:hover { background: var(--bg-hover); color: var(--fg-primary); }
+    .sheet-tab.active {
+      background: var(--bg-selected);
+      border-color: var(--border);
+      color: var(--fg-primary);
+      font-weight: 600;
+    }
+
+    .sheet-table-wrap {
+      flex: 1;
+      min-height: 0;
+      overflow: auto;
+      background: var(--bg-canvas);
+    }
+    table.sheet-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 11.5px;
+      text-align: left;
+      table-layout: fixed;
+    }
+    table.sheet-table thead th {
+      position: sticky;
+      top: 0;
+      z-index: 2;
+      background: var(--bg-panel);
+      border-bottom: 1px solid var(--border);
+      padding: 7px 8px;
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: var(--fg-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    table.sheet-table tbody td {
+      padding: 6px 8px;
+      border-bottom: 1px solid var(--border-subtle);
+      vertical-align: middle;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    table.sheet-table tbody tr:hover { background: var(--bg-hover); }
+    table.sheet-table tbody tr.row-not-in-r2 { background: rgba(221, 137, 141, 0.03); }
+
+    .star-strip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+    }
+    .star-pill {
+      padding: 1px 5px;
+      border-radius: 3px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      color: var(--fg-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+    .star-pill b { color: var(--fg-primary); font-weight: 600; }
+
+    /* ---- View 4: Gears & Assets ---- */
+    .gears-tabs-bar {
+      height: 38px;
+      min-height: 38px;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 0 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-canvas);
+      overflow-x: auto;
+    }
+    .gear-tab {
+      height: 26px;
+      padding: 0 10px;
+      border-radius: 9999px;
+      border: 1px solid var(--border);
+      background: var(--bg-panel);
+      color: var(--fg-secondary);
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .gear-tab.active {
+      background: var(--cta-bg);
+      border-color: var(--cta-bg);
+      color: var(--cta-fg);
+      font-weight: 600;
+    }
+    .gears-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
+      gap: 12px;
+    }
+    .gear-card {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      overflow: hidden;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      position: relative;
+      transition: border-color 140ms var(--ease-out);
+    }
+    .gear-card:hover { border-color: var(--border-focus); }
+    .gear-card.inspected {
+      border-color: var(--accent-line);
+      box-shadow: 0 0 0 1px rgba(122, 168, 232, 0.28);
+    }
+    .gear-accent-bar {
+      height: 3px;
+      width: 100%;
+    }
+    .gear-preview-stage {
+      height: 118px;
+      background: radial-gradient(circle at 50% 35%, rgba(255, 255, 255, 0.05), #090a0d 78%);
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      overflow: hidden;
+      padding: 8px;
+    }
+    .gear-layer-stack {
+      position: relative;
+      width: 96px;
+      height: 98px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .gear-layer-stack img {
+      max-width: 100%;
+      max-height: 100%;
+      object-fit: contain;
+      position: absolute;
+    }
+    .gear-card-body {
+      padding: 9px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .gear-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--fg-primary);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .gear-swatch {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      flex-shrink: 0;
+    }
+    .gear-meta {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--fg-muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    /* ---- Modal Popup (Sheet Inspect / Download) ---- */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(6, 7, 10, 0.74);
+      backdrop-filter: blur(4px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 200;
+      padding: 24px;
+    }
+    .modal-backdrop.open { display: flex; }
+
+    .modal-dialog {
+      width: 820px;
+      max-width: 95vw;
+      max-height: 88vh;
+      background: var(--bg-panel);
+      border: 1px solid var(--border-focus);
+      border-radius: 10px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .modal-header {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--bg-elevated);
+    }
+    .modal-body {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 16px;
+      display: grid;
+      grid-template-columns: 310px 1fr;
+      gap: 16px;
+      background: var(--bg-canvas);
+    }
+    .modal-footer {
+      padding: 11px 16px;
+      border-top: 1px solid var(--border);
+      background: var(--bg-panel);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .diff-matrix {
+      width: 100%;
+      border-collapse: collapse;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow: hidden;
+      background: var(--bg-panel);
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+    .diff-matrix th {
+      background: var(--bg-elevated);
+      color: var(--fg-muted);
+      font-size: 10px;
+      font-weight: 600;
+      padding: 6px 8px;
+      text-align: center;
+      border-bottom: 1px solid var(--border);
+    }
+    .diff-matrix td {
+      padding: 6px 8px;
+      text-align: center;
+      border-bottom: 1px solid var(--border-subtle);
+      font-variant-numeric: tabular-nums;
+    }
+    .diff-matrix tr:last-child td { border-bottom: none; }
+    .diff-chip {
+      display: inline-block;
+      min-width: 26px;
+      padding: 1px 5px;
+      border-radius: 3px;
+      font-weight: 600;
+      background: rgba(255, 255, 255, 0.04);
+    }
+    .diff-chip.nm { color: var(--diff-nm); border: 1px solid rgba(107, 196, 156, 0.25); }
+    .diff-chip.hd { color: var(--diff-hd); border: 1px solid rgba(227, 179, 92, 0.25); }
+    .diff-chip.mx { color: var(--diff-mx); border: 1px solid rgba(224, 123, 127, 0.25); }
+    .diff-chip.sc { color: var(--diff-sc); border: 1px solid rgba(180, 139, 242, 0.3); background: rgba(180, 139, 242, 0.08); }
+
+    /* ---- Simple Preview Pages (Library / Transfers / Settings) ---- */
+    .page-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 16px; }
+    .stat-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 14px; }
+    .stat-card, .panel-card {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 12px 14px;
+    }
+    .stat-label { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--fg-muted); }
+    .stat-value { margin-top: 4px; font-family: var(--font-mono); font-size: 18px; font-weight: 600; }
+
+    /* ---- Bottom Status Strip ---- */
+    .bottom-strip {
+      height: 34px;
+      min-height: 34px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 0 12px;
+      background: var(--bg-panel);
+      border-top: 1px solid var(--border);
+    }
+    .mini-progress-btn {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      background: transparent;
+      border: none;
+      color: inherit;
+      padding: 0 6px;
+      height: 24px;
+      text-align: left;
+      cursor: pointer;
+    }
+    .mini-track {
+      width: 170px;
+      height: 4px;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .mini-track-fill { width: 0%; height: 100%; background: var(--cta-bg); }
+    .mini-headline { font-size: 11.5px; font-weight: 500; }
+    .mini-metrics { font-family: var(--font-mono); font-size: 11px; color: var(--fg-secondary); }
+    .active-opts-pills { display: flex; align-items: center; gap: 5px; }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Utility Bar -->
+    <header class="topbar">
+      <button class="icon-btn" title="Collapse / expand sidebar">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+          <rect x="2" y="2.5" width="12" height="11" rx="1.5"/>
+          <path d="M6 2.5v11"/>
+        </svg>
+      </button>
+
+      <div class="brand">
+        <span class="brand-mark">
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8">
+            <rect x="2.5" y="2.5" width="11" height="11" rx="2"/>
+            <path d="M5.5 10.5L10.5 5.5M7 5.5h3.5V9"/>
+          </svg>
+        </span>
+        <span class="brand-title">DJMAX Stash</span>
+      </div>
+
+      <div class="conn-pill" title="Connected to https://fursekai.app">
+        <span class="status-dot"></span>
+        <span>fursekai.app · 48 DLCs · 866 songs</span>
+      </div>
+
+      <div class="search-wrap">
+        <svg class="search-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+          <circle cx="7" cy="7" r="4.5"/>
+          <path d="M10.5 10.5L14 14"/>
+        </svg>
+        <input id="globalSearch" class="search-input" type="text" placeholder="Filter DLCs, songs, artists, gears..." />
+        <div class="search-hint"><kbd>Ctrl F</kbd></div>
+      </div>
+
+      <div class="filter-pills">
+        <button class="filter-pill active" data-status="all">All</button>
+        <button class="filter-pill" data-status="downloaded">On Disk</button>
+        <button class="filter-pill" data-status="partial">Partial</button>
+        <button class="filter-pill" data-status="missing">Missing</button>
+      </div>
+
+      <button class="toggle-chip on" title="Skip files that already exist with matching size on disk">
+        <span class="chip-dot"></span>
+        <span>Missing Only</span>
+      </button>
+
+      <div class="topbar-spacer"></div>
+
+      <div class="topbar-actions">
+        <button class="btn">
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+            <path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/>
+            <path d="M13.5 2.5v3h-3"/>
+          </svg>
+          Refresh
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Body -->
+    <div class="main-body">
+      <!-- Left Sidebar Rail (7 Views) -->
+      <nav class="nav-rail" aria-label="Primary navigation">
+        <div class="nav-section-label">Library</div>
+        <button class="nav-item active" data-view="browse">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+            <path d="M2.5 3.5h4.5l1.5 1.8h5v7.2h-11v-9z"/>
+          </svg>
+          <span class="nav-label">Stash Tree</span>
+          <span class="nav-count">48</span>
+        </button>
+
+        <button class="nav-item" data-view="catalog">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+            <path d="M6 12V4l7-1.5V10.5"/>
+            <circle cx="4.5" cy="12" r="1.7"/>
+            <circle cx="11.5" cy="10.5" r="1.7"/>
+          </svg>
+          <span class="nav-label">Songs Catalog</span>
+          <span class="nav-count">866</span>
+        </button>
+
+        <button class="nav-item" data-view="sheet">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+            <rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/>
+            <path d="M2.5 6h11M6.5 6v7.5"/>
+          </svg>
+          <span class="nav-label">Sheet</span>
+          <span class="nav-count">896</span>
+        </button>
+
+        <button class="nav-item" data-view="gears">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+            <rect x="3" y="2.5" width="10" height="11" rx="1.5"/>
+            <path d="M5.5 5.5h5M5.5 8h5M5.5 10.5h3"/>
+          </svg>
+          <span class="nav-label">Gears &amp; Assets</span>
+          <span class="nav-count">100</span>
+        </button>
+
+        <div class="nav-section-label">System</div>
+        <button class="nav-item" data-view="library">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+            <rect x="2.5" y="3" width="11" height="10" rx="1.5"/>
+            <path d="M2.5 9.5h3.2l1 1.5h2.6l1-1.5h3.2"/>
+          </svg>
+          <span class="nav-label">Local Library</span>
+          <span class="nav-count warn">2</span>
+        </button>
+
+        <button class="nav-item" data-view="transfers">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+            <path d="M8 2.5v8.5M5 8l3 3 3-3M3 13.5h10"/>
+          </svg>
+          <span class="nav-label">Transfers</span>
+        </button>
+
+        <button class="nav-item" data-view="settings">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+            <circle cx="8" cy="8" r="2.3"/>
+            <path d="M8 2v1.6M8 12.4V14M2 8h1.6M12.4 8H14M3.8 3.8l1.1 1.1M11.1 11.1l1.1 1.1M12.2 3.8l-1.1 1.1M4.9 11.1l-1.1 1.1"/>
+          </svg>
+          <span class="nav-label">Settings</span>
+        </button>
+
+        <div class="nav-spacer"></div>
+        <div class="nav-foot">
+          <div>Ctrl+1..7 views</div>
+          <div>Click name to inspect</div>
+          <div>R2: By_DLC/ + Assets/</div>
+        </div>
+      </nav>
+
+      <!-- Workspace + Shared Click-Only Right-Hand Contents Pane -->
+      <div class="workspace-shell">
+        <div class="view-stack">
+          <!-- VIEW 1: Stash Tree -->
+          <section class="view-panel active" id="view-browse">
+            <div class="pane-subbar">
+              <div class="subbar-left">
+                <button class="icon-btn" disabled><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M10 3.5L5.5 8 10 12.5"/></svg></button>
+                <button class="icon-btn" disabled><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M6 3.5L10.5 8 6 12.5"/></svg></button>
+                <div class="breadcrumbs">
+                  <button class="crumb">Stash</button>
+                  <span class="crumb-sep">/</span>
+                  <button class="crumb">By_DLC</button>
+                  <span class="crumb-sep">/</span>
+                  <button class="crumb current">V Stage</button>
+                </div>
+              </div>
+              <div class="subbar-right">
+                <select class="select-sm">
+                  <option>Name A–Z</option>
+                  <option>Local Status</option>
+                  <option>Largest First</option>
+                </select>
+                <button class="btn btn-ghost">Select All</button>
+                <button class="btn btn-ghost">Clear</button>
+                <button class="btn btn-ghost">Collapse</button>
+              </div>
+            </div>
+
+            <div class="tree-columns">
+              <div>Name (Click song name or gear to inspect)</div>
+              <div>Local</div>
+              <div>Contents</div>
+              <div class="col-right">Size</div>
+            </div>
+
+            <div class="tree-scroll" id="treeScroll"></div>
+          </section>
+
+          <!-- VIEW 2: Remade Songs Catalog -->
+          <section class="view-panel" id="view-catalog">
+            <div class="view-header">
+              <div class="view-header-left">
+                <span class="view-title">Songs Catalog</span>
+                <span class="view-sub" id="catSummary">866 indexed (48/48 DLCs)</span>
+                <select id="catDlcSelect" class="select-sm">
+                  <option value="">All DLCs (48)</option>
+                  <option value="V Stage">V Stage (20)</option>
+                  <option value="Arcaea">Arcaea (15)</option>
+                  <option value="Blue Archive">Blue Archive (15)</option>
+                  <option value="Portable 1">Portable 1 (49)</option>
+                </select>
+              </div>
+              <div class="view-header-right">
+                <div class="seg-toggle">
+                  <button id="btnCatGrid" class="active">Grid</button>
+                  <button id="btnCatCompact">Compact</button>
+                </div>
+                <button class="btn btn-sm">Sync Missing</button>
+                <button class="btn btn-sm">Songs + MV</button>
+                <button class="btn btn-sm btn-primary">Download Checked</button>
+              </div>
+            </div>
+            <div id="catBody" class="catalog-scroll"></div>
+          </section>
+
+          <!-- VIEW 3: Read-Only Sheet Viewer -->
+          <section class="view-panel" id="view-sheet">
+            <div class="view-header">
+              <div class="view-header-left">
+                <span class="view-title">Sheet</span>
+                <span class="badge badge-accent">READ-ONLY · djmax_songs_with_code.xlsx</span>
+                <span class="view-sub">866 matched in R2 · 30 not in R2 stash</span>
+              </div>
+              <div class="view-header-right">
+                <select id="sheetDlcFilter" class="select-sm">
+                  <option value="">All DLCs</option>
+                  <option value="V STAGE PACK">V STAGE PACK</option>
+                  <option value="Arcaea">Arcaea</option>
+                  <option value="Blue Archive">Blue Archive</option>
+                  <option value="Portable 1">Portable 1</option>
+                </select>
+                <select id="sheetR2Filter" class="select-sm">
+                  <option value="all">All Rows (896)</option>
+                  <option value="in_r2">In R2 Stash (866)</option>
+                  <option value="not_r2">Not in R2 Stash (30)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="sheet-tabs-bar">
+              <div class="sheet-tabs">
+                <button class="sheet-tab active" data-sheet="Songs">Songs <span style="color:var(--fg-muted)">896</span></button>
+                <button class="sheet-tab" data-sheet="New_in_patch_2026-12-17">New_in_patch_2026-12-17 <span style="color:var(--fg-muted)">23</span></button>
+                <button class="sheet-tab" data-sheet="Missing_Stars">Missing_Stars <span style="color:var(--fg-muted)">29</span></button>
+                <button class="sheet-tab" data-sheet="Sources">Sources <span style="color:var(--fg-muted)">12</span></button>
+              </div>
+              <span class="view-sub">Click "View in Songs" to jump to Catalog · "Inspect / Download" for full matrix &amp; R2 files</span>
+            </div>
+
+            <div class="sheet-table-wrap">
+              <table class="sheet-table">
+                <colgroup>
+                  <col style="width:52px;" />
+                  <col style="width:116px;" />
+                  <col style="width:268px;" />
+                  <col style="width:106px;" />
+                  <col style="width:136px;" />
+                  <col style="width:214px;" />
+                  <col style="width:124px;" />
+                  <col style="width:212px;" />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Code</th>
+                    <th>Song Name (EN / KR)</th>
+                    <th>DLC</th>
+                    <th>Artist</th>
+                    <th>Stars (4B / 5B / 6B / 8B)</th>
+                    <th>R2 Status</th>
+                    <th style="text-align:right;">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="sheetTableBody"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- VIEW 4: Gears & Assets -->
+          <section class="view-panel" id="view-gears">
+            <div class="view-header">
+              <div class="view-header-left">
+                <span class="view-title">Gears &amp; Assets</span>
+                <span class="view-sub">Assets/LocalAssets/ · 3,321 files · 86.2 MB</span>
+              </div>
+              <div class="view-header-right">
+                <button class="btn btn-sm">Download Selected Category</button>
+                <button class="btn btn-sm btn-primary">Download Checked Gears</button>
+              </div>
+            </div>
+            <div class="gears-tabs-bar" id="gearsTabsBar">
+              <button class="gear-tab active" data-gcat="all">All (100)</button>
+              <button class="gear-tab" data-gcat="RespectV Gears">RespectV Gears (92)</button>
+              <button class="gear-tab" data-gcat="Notes">Notes (1)</button>
+              <button class="gear-tab" data-gcat="Technika Skins">Technika Skins (2)</button>
+              <button class="gear-tab" data-gcat="Technika Themes">Technika Themes (4)</button>
+              <button class="gear-tab" data-gcat="DLC In-Game Gears">DLC In-Game Gears (6)</button>
+            </div>
+            <div class="catalog-scroll">
+              <div class="gears-grid" id="gearsGrid"></div>
+            </div>
+          </section>
+
+          <!-- VIEW 5: Local Library -->
+          <section class="view-panel" id="view-library">
+            <div class="view-header">
+              <div class="view-header-left">
+                <span class="view-title">Local Library Audit</span>
+                <span class="view-sub">D:\DJMAX-Stash</span>
+              </div>
+              <div class="view-header-right">
+                <button class="btn btn-sm btn-primary">Rescan Disk</button>
+              </div>
+            </div>
+            <div class="page-scroll">
+              <div class="stat-grid">
+                <div class="stat-card"><div class="stat-label">Files on Disk</div><div class="stat-value">14,280</div></div>
+                <div class="stat-card"><div class="stat-label">Local Disk Size</div><div class="stat-value">28.4 GB</div></div>
+                <div class="stat-card"><div class="stat-label">DLC Completion</div><div class="stat-value">19 / 48</div></div>
+                <div class="stat-card"><div class="stat-label">Partials &amp; Warnings</div><div class="stat-value">2</div></div>
+              </div>
+            </div>
+          </section>
+
+          <!-- VIEW 6: Transfers -->
+          <section class="view-panel" id="view-transfers">
+            <div class="view-header">
+              <div class="view-header-left"><span class="view-title">Transfers &amp; Queue</span><span class="view-sub">Idle</span></div>
+            </div>
+            <div class="page-scroll">
+              <div class="panel-card">No active transfer. Enqueue songs, previews, or gear packs from any view.</div>
+            </div>
+          </section>
+
+          <!-- VIEW 7: Settings -->
+          <section class="view-panel" id="view-settings">
+            <div class="view-header">
+              <div class="view-header-left"><span class="view-title">Settings</span><span class="view-sub">~/.djmax_stash/config.json</span></div>
+            </div>
+            <div class="page-scroll">
+              <div class="panel-card">API: https://fursekai.app · Root Prefix: (empty) · DLC Dir: By_DLC · Path Mode: preserve</div>
+            </div>
+          </section>
+        </div>
+
+        <!-- Vertical Resizer + Click-Only Right-Hand Contents Pane -->
+        <div class="resizer-v" id="paneResizer"></div>
+        <aside class="inspector-pane" id="inspectorPane">
+          <!-- Idle state (default until a song name or specific gear is clicked) -->
+          <div class="insp-idle-state" id="inspIdleState">
+            <div class="insp-idle-icon">
+              <svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                <path d="M5.5 2.5l7 5-3.2.8 1.6 3.5-1.5.7-1.6-3.5-2.3 2.2V2.5z"/>
+              </svg>
+            </div>
+            <div class="insp-idle-title">Click a song name or gear to inspect contents</div>
+            <div class="insp-idle-sub">
+              Expanding folders, checking boxes, or selecting a DLC row will not populate this pane. Click a specific song title or gear card to inspect its media, layers, and R2 files.
+            </div>
+            <div class="insp-idle-hints">
+              <div class="insp-hint-row"><span>Song name</span><span style="font-family:var(--font-mono);color:var(--fg-muted);">Chart and OGG/ + Preview/</span></div>
+              <div class="insp-hint-row"><span>Gear card</span><span style="font-family:var(--font-mono);color:var(--fg-muted);">manifest.json + layers</span></div>
+            </div>
+          </div>
+
+          <!-- Populated Song / Gear Contents -->
+          <div class="insp-populated" id="inspPopulated" style="display:none;"></div>
+
+          <!-- Shared Download Selection Footer -->
+          <div class="actions-card">
+            <div class="actions-section-title">
+              <span>Download Selection</span>
+              <span class="selection-summary" id="selectionSummary">Nothing selected</span>
+            </div>
+            <div class="actions-grid" id="actionsGrid">
+              <div class="actions-row-top">
+                <button class="btn btn-primary" style="height:30px;">Download Songs (Chart + OGG)</button>
+                <button class="btn" style="height:30px;">Sync Missing</button>
+              </div>
+              <button class="btn btn-sm">Songs + MV</button>
+              <button class="btn btn-sm">Download Preview/</button>
+            </div>
+            <div class="dest-row">
+              <input class="text-input" type="text" value="D:\DJMAX-Stash" readonly />
+              <button class="btn btn-sm">Browse</button>
+              <select class="select-input"><option>8x</option></select>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </div>
+
+    <!-- Bottom Status Strip -->
+    <footer class="bottom-strip">
+      <button class="mini-progress-btn">
+        <span class="mini-headline">Idle</span>
+        <div class="mini-track"><div class="mini-track-fill"></div></div>
+        <span class="mini-metrics">Ready · R2 By_DLC/ &amp; Assets/ indexed</span>
+      </button>
+      <div class="active-opts-pills">
+        <span class="badge badge-downloaded">MISSING ONLY</span>
+        <span class="badge badge-accent">MD5 VERIFY</span>
+      </div>
+      <button class="btn btn-sm btn-danger" disabled>Cancel <kbd>Esc</kbd></button>
+    </footer>
+  </div>
+
+  <!-- Sheet Inspect / Download Modal Popup -->
+  <div class="modal-backdrop" id="sheetModal">
+    <div class="modal-dialog" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+          <span class="song-id-chip" id="modalSongId">[742]</span>
+          <div style="min-width:0;">
+            <div style="font-size:14px;font-weight:600;color:var(--fg-primary);" id="modalTitle">Grievous Lady</div>
+            <div style="font-size:11px;color:var(--fg-secondary);" id="modalMeta">Team Grimoire vs Laur · Arcaea · Code: argrievouslady</div>
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span class="badge badge-downloaded" id="modalR2Badge">IN R2 STASH</span>
+          <button class="btn btn-sm btn-accent" id="modalBtnViewSongs">View in Songs</button>
+          <button class="icon-btn" id="modalBtnClose" title="Close">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="modal-body" id="modalBody"></div>
+
+      <div class="modal-footer">
+        <div style="font-family:var(--font-mono);font-size:11px;color:var(--fg-muted);" id="modalFooterPath">
+          By_DLC/Arcaea/Songs/Grievous Lady - Team Grimoire vs Laur [742]/
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <button class="btn btn-sm" id="modalDlPreview">Download Preview/</button>
+          <button class="btn btn-sm" id="modalDlMv">Download Songs + MV</button>
+          <button class="btn btn-sm btn-primary" id="modalDlChart">Download Chart + OGG</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const DLCS_BASE = "file:///C:/Users/Jen/Downloads/Technika Projects/djmax-dlc-eyecatches/";
+      const VSTAGE_BASE = "file:///C:/Users/Jen/Downloads/V Stage/";
+      const UNPACK_SONGS = "file:///C:/Users/Jen/Downloads/djmax-respect-v-unpacker/songs/";
+      const GEARS_BASE = "file:///C:/Users/Jen/Downloads/djmax-respect-v-unpacker/skins/LocalAssets/";
+
+      const ICONS = {
+        chevron: '<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M6 4l4 4-4 4"/></svg>',
+        check: '<svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M3.5 8.5l3 3 6-6.5"/></svg>',
+        songs: '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M6 12V4l7-1.5V10.5"/><circle cx="4.5" cy="12" r="1.7"/><circle cx="11.5" cy="10.5" r="1.7"/></svg>',
+        song: '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 11.5V3.5l4 1.2"/><circle cx="7" cy="11.5" r="2"/></svg>',
+        folder: '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 1.8h4.5A1.5 1.5 0 0 1 14 6.3v5.2A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5V4.5z"/></svg>',
+        play: '<svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M4.5 3.2l8.5 4.8-8.5 4.8V3.2z"/></svg>',
+      };
+
+      const DLCS = [
+        { name: "V Stage", count: 20, status: "partial", size: "2.07 GB", thumb: DLCS_BASE + "43_5684650_V_STAGE_PACK.jpg", monogram: "VS", open: true, songsOpen: true },
+        { name: "Arcaea", count: 15, status: "downloaded", size: "1.94 GB", thumb: DLCS_BASE + "38_3966190_Arcaea_PACK.jpg", monogram: "ARC", open: false, songsOpen: false },
+        { name: "Blue Archive", count: 15, status: "downloaded", size: "1.62 GB", thumb: DLCS_BASE + "36_3653040_Blue_Archive_PACK.jpg", monogram: "BA", open: false, songsOpen: false },
+        { name: "CLEAR PASS+", count: 31, status: "partial", size: "2.81 GB", thumb: DLCS_BASE + "48_EXTRA_CLEAR_PASS_PREMIUM_TICKET_S1_LEGACY.webp", monogram: "CP+", open: false, songsOpen: false },
+        { name: "O.N.G.E.K.I.", count: 12, status: "missing", size: "1.45 GB", thumb: DLCS_BASE + "40_4496350_O_N_G_E_K_I_PACK.jpg", monogram: "ONG", open: false, songsOpen: false },
+        { name: "Portable 1", count: 49, status: "downloaded", size: "4.12 GB", thumb: null, monogram: "P1", open: false, songsOpen: false },
+        { name: "Portable 2", count: 55, status: "partial", size: "4.68 GB", thumb: null, monogram: "P2", open: false, songsOpen: false },
+        { name: "Respect", count: 45, status: "downloaded", size: "3.90 GB", thumb: null, monogram: "RES", open: false, songsOpen: false },
+        { name: "V Liberty 5", count: 20, status: "missing", size: "1.88 GB", thumb: DLCS_BASE + "41_4744690_V_LIBERTY_V_PACK.jpg", monogram: "VL5", open: false, songsOpen: false },
+      ];
+
+      const SONGS = [
+        {
+          id: 857, code: "eternalpromise", title: "NB RANGER : Eternal Promise (feat. A.MON, JUNGMATO)",
+          kr: "NB RANGER : Eternal Promise (feat. A.MON, JUNGMATO)", artist: "NieN", dlc: "V Stage",
+          status: "partial", size: "152.2 MB", inR2: true, eyecatchSource: "Eyecatch",
+          img: VSTAGE_BASE + "0857-eternalpromise/eyecatch.png",
+          fallbackTag: "VS · 857",
+          stars: { b4: 13, b5: 13, b6: 14, b8: 14 },
+          diff: { b4: [5, 9, 13, 12], b5: [5, 10, 13, 11], b6: [6, 11, 14, 12], b8: [5, 9, 14, 10] },
+          chartFiles: [
+            { name: "eternalpromise.mp4", size: "118.4 MB", status: "missing", tag: "MV" },
+            { name: "eternalpromise_mv.bin", size: "1.2 MB", status: "downloaded", tag: "BIN" },
+            { name: "eternalpromise_4b_nm.pt (+15 charts)", size: "1.1 MB", status: "downloaded", tag: "CHART" },
+            { name: "0-eternalpromise.ogg (+142 keysounds)", size: "32.6 MB", status: "downloaded", tag: "AUDIO" }
+          ],
+          previewFiles: [
+            { name: "eternalpromise_preview.ogg", size: "1.4 MB", status: "downloaded", tag: "OGG" },
+            { name: "eternalpromise_preview.webm", size: "2.8 MB", status: "downloaded", tag: "WEBM" },
+            { name: "eyecatch.png", size: "4.1 MB", status: "downloaded", tag: "1920x1080" },
+            { name: "song_pic_f_eternalpromise_01.png", size: "312 KB", status: "downloaded", tag: "COVER" },
+            { name: "song_pic_f_eternalpromise_02.png", size: "305 KB", status: "downloaded", tag: "COVER" },
+            { name: "song_pic_f_eternalpromise_03.png", size: "298 KB", status: "downloaded", tag: "COVER" }
+          ]
+        },
+        {
+          id: 861, code: "loaditup", title: "Load It Up (feat. GIL HAK MI, RVNBAEK)",
+          kr: "Load It Up (feat. GIL HAK MI, RVNBAEK)", artist: "MINIMONSTER", dlc: "V Stage",
+          status: "downloaded", size: "144.6 MB", inR2: true, eyecatchSource: "Eyecatch",
+          img: VSTAGE_BASE + "0861-loaditup/eyecatch.png",
+          fallbackTag: "VS · 861",
+          stars: { b4: 12, b5: 12, b6: 13, b8: 13 },
+          diff: { b4: [4, 8, 12, 11], b5: [5, 9, 12, 10], b6: [5, 10, 13, 11], b8: [4, 9, 13, 10] },
+          chartFiles: [
+            { name: "loaditup.mp4", size: "109.1 MB", status: "downloaded", tag: "MV" },
+            { name: "loaditup_4b_mx.pt (+15 charts)", size: "1.1 MB", status: "downloaded", tag: "CHART" },
+            { name: "0-loaditup.ogg (+118 keysounds)", size: "31.2 MB", status: "downloaded", tag: "AUDIO" }
+          ],
+          previewFiles: [
+            { name: "loaditup_preview.ogg", size: "1.3 MB", status: "downloaded", tag: "OGG" },
+            { name: "loaditup_preview.webm", size: "2.4 MB", status: "downloaded", tag: "WEBM" },
+            { name: "eyecatch.png", size: "3.9 MB", status: "downloaded", tag: "1920x1080" },
+            { name: "song_pic_f_loaditup_01.png", size: "294 KB", status: "downloaded", tag: "COVER" }
+          ]
+        },
+        {
+          id: 850, code: "atashidesu", title: "atashidesu (feat. Hatsune Miku)",
+          kr: "atashidesu (feat. Hatsune Miku)", artist: "Sobrem", dlc: "V Stage",
+          status: "missing", size: "168.4 MB", inR2: true, eyecatchSource: "Eyecatch",
+          img: VSTAGE_BASE + "0850-atashidesu/eyecatch.png",
+          fallbackTag: "VS · 850",
+          stars: { b4: 14, b5: 14, b6: 15, b8: 14 },
+          diff: { b4: [5, 10, 14, 13], b5: [6, 11, 14, 12], b6: [6, 11, 15, 14], b8: [5, 10, 14, 12] },
+          chartFiles: [
+            { name: "atashidesu.mp4", size: "126.0 MB", status: "missing", tag: "MV" },
+            { name: "atashidesu_6b_sc.pt (+15 charts)", size: "1.2 MB", status: "missing", tag: "CHART" },
+            { name: "0-atashidesu.ogg (+164 keysounds)", size: "34.5 MB", status: "missing", tag: "AUDIO" }
+          ],
+          previewFiles: [
+            { name: "atashidesu_preview.ogg", size: "1.5 MB", status: "missing", tag: "OGG" },
+            { name: "atashidesu_preview.webm", size: "2.9 MB", status: "missing", tag: "WEBM" },
+            { name: "eyecatch.png", size: "3.8 MB", status: "missing", tag: "1920x1080" }
+          ]
+        },
+        {
+          id: 869, code: "whenwefade", title: "When We Fade",
+          kr: "When We Fade", artist: "VoidRover", dlc: "V Stage",
+          status: "missing", size: "136.0 MB", inR2: true, eyecatchSource: "Eyecatch",
+          img: VSTAGE_BASE + "0869-whenwefade/eyecatch.png",
+          fallbackTag: "VS · 869",
+          stars: { b4: 11, b5: 12, b6: 12, b8: 13 },
+          diff: { b4: [4, 7, 11, null], b5: [4, 8, 12, 10], b6: [5, 9, 12, 11], b8: [4, 8, 13, 9] },
+          chartFiles: [
+            { name: "whenwefade.mp4", size: "102.5 MB", status: "missing", tag: "MV" },
+            { name: "whenwefade_4b_mx.pt (+15 charts)", size: "0.9 MB", status: "missing", tag: "CHART" }
+          ],
+          previewFiles: [
+            { name: "whenwefade_preview.ogg", size: "1.2 MB", status: "missing", tag: "OGG" },
+            { name: "eyecatch.png", size: "3.4 MB", status: "missing", tag: "1920x1080" }
+          ]
+        },
+        {
+          id: 742, code: "argrievouslady", title: "Grievous Lady",
+          kr: "Grievous Lady", artist: "Team Grimoire vs Laur", dlc: "Arcaea",
+          status: "downloaded", size: "161.8 MB", inR2: true, eyecatchSource: "Cover",
+          img: UNPACK_SONGS + "ARCAEA/argrievouslady/images/covers/song_pic_f_argrievouslady_01.png",
+          fallbackTag: "ARC · 742",
+          stars: { b4: 15, b5: 15, b6: 15, b8: 15 },
+          diff: { b4: [7, 10, 15, 14], b5: [7, 11, 15, 14], b6: [8, 12, 15, 15], b8: [7, 11, 15, 14] },
+          chartFiles: [
+            { name: "argrievouslady_full.mp4", size: "121.4 MB", status: "downloaded", tag: "MV" },
+            { name: "argrievouslady_4b_sc.pt (+15 charts)", size: "1.3 MB", status: "downloaded", tag: "CHART" },
+            { name: "0-argrievouslady.ogg (+150 keysounds)", size: "33.8 MB", status: "downloaded", tag: "AUDIO" }
+          ],
+          previewFiles: [
+            { name: "argrievouslady_preview.ogg", size: "1.6 MB", status: "downloaded", tag: "OGG" },
+            { name: "argrievouslady_preview.webm", size: "2.7 MB", status: "downloaded", tag: "WEBM" },
+            { name: "song_pic_f_argrievouslady_01.png", size: "340 KB", status: "downloaded", tag: "COVER" }
+          ]
+        },
+        {
+          id: 692, code: "bagregorius", title: "Gregorius I Symphony",
+          kr: "Gregorius I Symphony", artist: "Mitsukiyo", dlc: "Blue Archive",
+          status: "downloaded", size: "139.2 MB", inR2: true, eyecatchSource: "DLC Capsule",
+          img: DLCS_BASE + "36_3653040_Blue_Archive_PACK.jpg",
+          fallbackTag: "BA · 692",
+          stars: { b4: 14, b5: 14, b6: 13, b8: 14 },
+          diff: { b4: [6, 12, 14, 13], b5: [5, 11, 14, 12], b6: [6, 10, 13, 12], b8: [5, 10, 14, 11] },
+          chartFiles: [
+            { name: "bagregorius_full.mp4", size: "105.0 MB", status: "downloaded", tag: "MV" },
+            { name: "bagregorius_4b_mx.pt (+15 charts)", size: "1.0 MB", status: "downloaded", tag: "CHART" }
+          ],
+          previewFiles: [
+            { name: "bagregorius_preview.ogg", size: "1.4 MB", status: "downloaded", tag: "OGG" },
+            { name: "bagregorius_preview.webm", size: "2.5 MB", status: "downloaded", tag: "WEBM" }
+          ]
+        },
+        {
+          id: 1, code: "blythe", title: "BlythE",
+          kr: "BlythE", artist: "M2U", dlc: "Portable 1",
+          status: "downloaded", size: "118.5 MB", inR2: true, eyecatchSource: "Monogram",
+          img: null,
+          fallbackTag: "P1 · 001",
+          stars: { b4: 14, b5: 11, b6: 14, b8: 14 },
+          diff: { b4: [6, 10, 14, 11], b5: [6, 11, null, 10], b6: [8, 11, 14, 10], b8: [7, null, 14, 8] },
+          chartFiles: [
+            { name: "blythe_full.mp4", size: "89.2 MB", status: "downloaded", tag: "MV" },
+            { name: "blythe_4b_mx.pt (+13 charts)", size: "0.8 MB", status: "downloaded", tag: "CHART" }
+          ],
+          previewFiles: [
+            { name: "blythe_preview.ogg", size: "1.1 MB", status: "downloaded", tag: "OGG" },
+            { name: "blythe_preview.webm", size: "1.9 MB", status: "downloaded", tag: "WEBM" }
+          ]
+        },
+        {
+          id: 222, code: "gobaek2", title: "Proposed, Flower, Wolf part.2",
+          kr: "고백, 꽃, 늑대 part.2", artist: "ReX", dlc: "Black Square",
+          status: "partial", size: "112.0 MB", inR2: true, eyecatchSource: "DLC Capsule",
+          img: DLCS_BASE + "09_1300211_BLACK_SQUARE_PACK.jpg",
+          fallbackTag: "BS · 222",
+          stars: { b4: 8, b5: 11, b6: 11, b8: 11 },
+          diff: { b4: [3, 8, null, 5], b5: [4, 7, 11, 6], b6: [3, 8, 11, 6], b8: [3, 7, 11, 5] },
+          chartFiles: [
+            { name: "gobaek2_full.mp4", size: "84.0 MB", status: "missing", tag: "MV" },
+            { name: "gobaek2_4b_hd.pt (+12 charts)", size: "0.7 MB", status: "downloaded", tag: "CHART" }
+          ],
+          previewFiles: [
+            { name: "gobaek2_preview.ogg", size: "1.2 MB", status: "downloaded", tag: "OGG" }
+          ]
+        },
+        {
+          id: 218, code: "", title: "Only On",
+          kr: "Only On", artist: "Dok2", dlc: "—",
+          status: "missing", size: "—", inR2: false, eyecatchSource: "Monogram",
+          img: null, fallbackTag: "NONE · 218",
+          stars: { b4: null, b5: null, b6: null, b8: null },
+          diff: { b4: [null, null, null, null], b5: [null, null, null, null], b6: [null, null, null, null], b8: [null, null, null, null] },
+          chartFiles: [], previewFiles: []
+        },
+        {
+          id: 10017, code: "", title: "Enemy Storm (Old Ver.)",
+          kr: "Enemy Storm (Old Ver.)", artist: "CROOVE", dlc: "Portable 1",
+          status: "missing", size: "—", inR2: false, eyecatchSource: "Monogram",
+          img: null, fallbackTag: "OLD · 10017",
+          stars: { b4: 13, b5: 11, b6: 11, b8: 14 },
+          diff: { b4: [2, 5, 13, 7], b5: [3, 6, 11, 7], b6: [3, 6, 11, 8], b8: [4, 7, 14, 9] },
+          chartFiles: [], previewFiles: []
+        }
+      ];
+
+      const GEARS = [
+        {
+          id: "GearBlueArchive", displayName: "Blue Archive", category: "RespectV Gears",
+          accentColor: "#1290B7", fileCount: 11, status: "downloaded", size: "2.4 MB",
+          prefix: "Assets/LocalAssets/RespectV/gears/GearBlueArchive/",
+          layers: [
+            GEARS_BASE + "RespectV/gears/GearBlueArchive/gear_bg.png",
+            GEARS_BASE + "RespectV/gears/GearBlueArchive/gear_frame_left.png",
+            GEARS_BASE + "RespectV/gears/GearBlueArchive/gear_frame_right.png",
+            GEARS_BASE + "RespectV/gears/GearBlueArchive/judge_line.png"
+          ],
+          files: [
+            { name: "manifest.json", size: "9.8 KB", status: "downloaded", tag: "JSON" },
+            { name: "gear_bg.png", size: "612 KB", status: "downloaded", tag: "BG" },
+            { name: "gear_frame_left.png", size: "420 KB", status: "downloaded", tag: "FRAME" },
+            { name: "gear_frame_right.png", size: "448 KB", status: "downloaded", tag: "FRAME" },
+            { name: "gear_frame_right_deco.png", size: "184 KB", status: "downloaded", tag: "DECO" },
+            { name: "judge_line.png", size: "92 KB", status: "downloaded", tag: "JUDGE" },
+            { name: "padBG.png", size: "168 KB", status: "downloaded", tag: "LAYER" },
+            { name: "paperclip.png", size: "36 KB", status: "downloaded", tag: "DECO" },
+            { name: "playcue_bg_light.png", size: "140 KB", status: "downloaded", tag: "CUE" },
+            { name: "score.png", size: "54 KB", status: "downloaded", tag: "HUD" },
+            { name: "slotBG.png", size: "42 KB", status: "downloaded", tag: "HUD" }
+          ]
+        },
+        {
+          id: "GearAlice", displayName: "Alice", category: "RespectV Gears",
+          accentColor: "#C79855", fileCount: 15, status: "downloaded", size: "3.1 MB",
+          prefix: "Assets/LocalAssets/RespectV/gears/GearAlice/",
+          layers: [
+            GEARS_BASE + "RespectV/gears/GearAlice/gear_bg_solid.png",
+            GEARS_BASE + "RespectV/gears/GearAlice/background_body.png",
+            GEARS_BASE + "RespectV/gears/GearAlice/judge_line_blue.png"
+          ],
+          files: [
+            { name: "manifest.json", size: "11.2 KB", status: "downloaded", tag: "JSON" },
+            { name: "gear_bg_solid.png", size: "480 KB", status: "downloaded", tag: "BG" },
+            { name: "background_body.png", size: "720 KB", status: "downloaded", tag: "FRAME" },
+            { name: "character3_body.png", size: "510 KB", status: "downloaded", tag: "CHAR" },
+            { name: "clock_body.png", size: "290 KB", status: "downloaded", tag: "DECO" },
+            { name: "judge_line_blue.png", size: "110 KB", status: "downloaded", tag: "JUDGE" }
+          ]
+        },
+        {
+          id: "GearArcaea", displayName: "Arcaea", category: "RespectV Gears",
+          accentColor: "#AD42B7", fileCount: 33, status: "partial", size: "5.8 MB",
+          prefix: "Assets/LocalAssets/RespectV/gears/GearArcaea/",
+          layers: [
+            GEARS_BASE + "RespectV/gears/GearArcaea/centerBG.png",
+            GEARS_BASE + "RespectV/gears/GearArcaea/Line_L.png",
+            GEARS_BASE + "RespectV/gears/GearArcaea/Line_R.png"
+          ],
+          files: [
+            { name: "manifest.json", size: "14.1 KB", status: "downloaded", tag: "JSON" },
+            { name: "centerBG.png", size: "890 KB", status: "downloaded", tag: "BG" },
+            { name: "Line_L.png", size: "220 KB", status: "missing", tag: "FRAME" },
+            { name: "Line_R.png", size: "220 KB", status: "missing", tag: "FRAME" }
+          ]
+        },
+        {
+          id: "GearChunithm", displayName: "CHUNITHM", category: "RespectV Gears",
+          accentColor: "#F1FE19", fileCount: 45, status: "missing", size: "4.2 MB",
+          prefix: "Assets/LocalAssets/RespectV/gears/GearChunithm/",
+          layers: [GEARS_BASE + "RespectV/gears/GearChunithm/gear_bg_solid.png", GEARS_BASE + "RespectV/gears/GearChunithm/gear_default_bottom.png"],
+          files: [{ name: "manifest.json", size: "15.0 KB", status: "missing", tag: "JSON" }]
+        },
+        {
+          id: "GearVS", displayName: "V Liberty / VS", category: "RespectV Gears",
+          accentColor: "#4ED3FE", fileCount: 19, status: "downloaded", size: "2.9 MB",
+          prefix: "Assets/LocalAssets/RespectV/gears/GearVS/",
+          layers: [GEARS_BASE + "RespectV/gears/GearVS/CenterBg.png", GEARS_BASE + "RespectV/gears/GearVS/CenterDeco.png"],
+          files: [{ name: "manifest.json", size: "10.4 KB", status: "downloaded", tag: "JSON" }]
+        },
+        {
+          id: "GearMuseDash", displayName: "Muse Dash", category: "RespectV Gears",
+          accentColor: "#36D4FF", fileCount: 47, status: "downloaded", size: "6.4 MB",
+          prefix: "Assets/LocalAssets/RespectV/gears/GearMuseDash/",
+          layers: [GEARS_BASE + "RespectV/gears/GearMuseDash/gear_bg_solid.png", GEARS_BASE + "RespectV/gears/GearMuseDash/back_ghost_1.png"],
+          files: [{ name: "manifest.json", size: "16.2 KB", status: "downloaded", tag: "JSON" }]
+        },
+        {
+          id: "NotesCommon", displayName: "RespectV Common Notes", category: "Notes",
+          accentColor: "#7aa8e8", fileCount: 43, status: "downloaded", size: "1.8 MB",
+          prefix: "Assets/LocalAssets/RespectV/notes/_common/",
+          layers: [GEARS_BASE + "RespectV/notes/_common/note_L1_b.png", GEARS_BASE + "RespectV/notes/_common/note_R1_y.png"],
+          files: [{ name: "note_L1_b.png (+42 PNGs)", size: "1.8 MB", status: "downloaded", tag: "NOTES" }]
+        },
+        {
+          id: "Technika1Skin", displayName: "RespectV Technika 1 Skin", category: "Technika Skins",
+          accentColor: "#4CA6FF", fileCount: 38, status: "missing", size: "3.4 MB",
+          prefix: "Assets/LocalAssets/RespectV_Technika1/",
+          layers: [GEARS_BASE + "RespectV_Technika1/note_circle.png", GEARS_BASE + "RespectV_Technika1/Note_Basic.png"],
+          files: [{ name: "CoolBomb/0/cool/*.png (+7 PNGs)", size: "3.4 MB", status: "missing", tag: "SKIN" }]
+        },
+        {
+          id: "Technika1Theme", displayName: "Technika 1 (Techlook)", category: "Technika Themes",
+          accentColor: "#5AB2FF", fileCount: 6, status: "downloaded", size: "1.1 MB",
+          prefix: "Assets/LocalAssets/TechnikaThemes/Technika1/",
+          layers: [GEARS_BASE + "TechnikaThemes/Technika1/top_bg.png", GEARS_BASE + "TechnikaThemes/Technika1/scanline_blue.png"],
+          files: [
+            { name: "theme.json", size: "1.4 KB", status: "downloaded", tag: "JSON" },
+            { name: "top_bg.png", size: "620 KB", status: "downloaded", tag: "BG" },
+            { name: "scanline_blue.png", size: "190 KB", status: "downloaded", tag: "SCAN" }
+          ]
+        },
+        {
+          id: "DlcGearsArcaea", displayName: "Arcaea / Gears", category: "DLC In-Game Gears",
+          accentColor: "#AD42B7", fileCount: 24, status: "downloaded", size: "18.6 MB",
+          prefix: "By_DLC/Arcaea/Gears/",
+          layers: [],
+          files: [{ name: "gear_arcaea_ui.unity3d", size: "18.6 MB", status: "downloaded", tag: "DLC GEAR" }]
+        }
+      ];
+
+      let state = {
+        view: "browse",
+        catalogMode: "grid",
+        inspectedType: null, // null | "song" | "gear"
+        inspectedId: null,
+        sheetTab: "Songs",
+        gearCategory: "all",
+        modalOpen: false,
+        modalSongId: 742
+      };
+
+      function badge(st) {
+        if (st === "downloaded") return '<span class="badge badge-downloaded">ON DISK</span>';
+        if (st === "partial") return '<span class="badge badge-partial">PARTIAL</span>';
+        return '<span class="badge badge-missing">MISSING</span>';
+      }
+
+      function renderTree() {
+        const container = document.getElementById("treeScroll");
+        const rows = [];
+        DLCS.forEach((dlc) => {
+          const thumbHtml = dlc.thumb
+            ? `<img src="${dlc.thumb}" alt="${dlc.name}" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" /><div class="dlc-monogram" style="display:none;">${dlc.monogram}</div>`
+            : `<div class="dlc-monogram">${dlc.monogram}</div>`;
+
+          rows.push(`
+            <div class="tree-row" data-kind="dlc">
+              <div class="tree-cell-name">
+                <span class="tree-expander ${dlc.open ? "open" : ""}">${ICONS.chevron}</span>
+                <span class="chk ${dlc.name === "V Stage" ? "mixed" : ""}">${dlc.name === "V Stage" ? ICONS.check : ""}</span>
+                <span class="dlc-thumb">${thumbHtml}</span>
+                <span class="node-label">${dlc.name}</span>
+              </div>
+              <div>${badge(dlc.status)}</div>
+              <div class="tree-cell-info">${dlc.count} songs</div>
+              <div class="tree-cell-size">${dlc.size}</div>
+            </div>
+          `);
+
+          if (dlc.open) {
+            rows.push(`
+              <div class="tree-row" data-kind="songs_container">
+                <div class="tree-cell-name" style="padding-left:18px;">
+                  <span class="tree-expander open">${ICONS.chevron}</span>
+                  <span class="chk"></span>
+                  <span class="node-icon">${ICONS.songs}</span>
+                  <span class="node-label">Songs</span>
+                </div>
+                <div>${badge("partial")}</div>
+                <div class="tree-cell-info">20 titles</div>
+                <div class="tree-cell-size">2.07 GB</div>
+              </div>
+            `);
+
+            if (dlc.songsOpen) {
+              const dlcSongs = SONGS.filter((s) => s.dlc === dlc.name);
+              dlcSongs.forEach((s) => {
+                const isInsp = state.inspectedType === "song" && state.inspectedId === s.id;
+                rows.push(`
+                  <div class="tree-row ${isInsp ? "focused" : ""}" data-kind="song">
+                    <div class="tree-cell-name" style="padding-left:36px;">
+                      <span class="tree-expander leaf">${ICONS.chevron}</span>
+                      <span class="chk"></span>
+                      <span class="node-icon">${ICONS.song}</span>
+                      <button class="song-name-link ${isInsp ? "active-insp" : ""}" data-inspect-song="${s.id}" title="Click song name to inspect contents">${s.title}</button>
+                      <span class="song-id-chip">[${s.id}]</span>
+                    </div>
+                    <div>${badge(s.status)}</div>
+                    <div class="tree-cell-info">Chart and OGG + Preview</div>
+                    <div class="tree-cell-size">${s.size}</div>
+                  </div>
+                `);
+              });
+            }
+
+            rows.push(`
+              <div class="tree-row" data-kind="folder">
+                <div class="tree-cell-name" style="padding-left:18px;">
+                  <span class="tree-expander">${ICONS.chevron}</span>
+                  <span class="chk"></span>
+                  <span class="node-icon">${ICONS.folder}</span>
+                  <span class="node-label">Gears</span>
+                </div>
+                <div>${badge("missing")}</div>
+                <div class="tree-cell-info">DLC Asset Folder</div>
+                <div class="tree-cell-size">18.4 MB</div>
+              </div>
+            `);
+          }
+        });
+        container.innerHTML = rows.join("");
+      }
+
+      function renderCatalog() {
+        const body = document.getElementById("catBody");
+        const dlcFilter = document.getElementById("catDlcSelect").value;
+        const list = SONGS.filter((s) => s.inR2 && (!dlcFilter || s.dlc === dlcFilter));
+
+        if (state.catalogMode === "grid") {
+          const cards = list.map((s) => {
+            const isInsp = state.inspectedType === "song" && state.inspectedId === s.id;
+            const media = s.img
+              ? `<img src="${s.img}" alt="${s.title}" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" />
+                 <div class="song-card-fallback" style="display:none;"><div class="mono-big">${s.fallbackTag}</div><div class="mono-sub">${s.dlc}</div></div>`
+              : `<div class="song-card-fallback"><div class="mono-big">${s.fallbackTag}</div><div class="mono-sub">${s.dlc}</div></div>`;
+            return `
+              <article class="song-card ${isInsp ? "inspected" : ""}">
+                <div class="song-card-media">
+                  ${media}
+                  <div class="card-top-badges">
+                    <span class="chk"></span>
+                    ${badge(s.status)}
+                  </div>
+                  <span class="card-source-tag">${s.eyecatchSource}</span>
+                  <button class="card-play-btn" data-inspect-song="${s.id}">${ICONS.play} Preview</button>
+                </div>
+                <div class="song-card-body">
+                  <div class="song-card-title-row">
+                    <button class="song-name-link ${isInsp ? "active-insp" : ""}" data-inspect-song="${s.id}">${s.title}</button>
+                    <span class="song-id-chip">[${s.id}]</span>
+                  </div>
+                  <div class="song-card-artist">${s.artist}</div>
+                  <div class="song-card-foot">
+                    <span>${s.dlc}</span>
+                    <span style="font-family:var(--font-mono);">${s.size}</span>
+                  </div>
+                </div>
+              </article>
+            `;
+          });
+          body.innerHTML = `<div class="catalog-grid">${cards.join("")}</div>`;
+        } else {
+          const head = `
+            <div class="catalog-table-head">
+              <div></div><div>Thumb</div><div>ID</div><div>Song Title</div><div>Artist</div><div>DLC</div><div>Local</div><div style="text-align:right;">Preview</div>
+            </div>
+          `;
+          const rows = list.map((s) => {
+            const thumb = s.img
+              ? `<img src="${s.img}" style="width:48px;height:27px;object-fit:cover;border-radius:3px;border:1px solid var(--border);" />`
+              : `<div class="dlc-thumb"><div class="dlc-monogram">${s.fallbackTag.split(" ")[0]}</div></div>`;
+            return `
+              <div class="catalog-compact-row">
+                <div><span class="chk"></span></div>
+                <div>${thumb}</div>
+                <div class="song-id-chip" style="text-align:center;">[${s.id}]</div>
+                <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                  <button class="song-name-link" data-inspect-song="${s.id}">${s.title}</button>
+                </div>
+                <div style="color:var(--fg-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${s.artist}</div>
+                <div style="color:var(--fg-muted);">${s.dlc}</div>
+                <div>${badge(s.status)}</div>
+                <div style="text-align:right;"><button class="btn btn-xs" data-inspect-song="${s.id}">${ICONS.play} Play</button></div>
+              </div>
+            `;
+          });
+          body.innerHTML = head + rows.join("");
+        }
+      }
+
+      function renderSheet() {
+        const tbody = document.getElementById("sheetTableBody");
+        const dlcF = document.getElementById("sheetDlcFilter").value;
+        const r2F = document.getElementById("sheetR2Filter").value;
+
+        const rows = SONGS.filter((s) => {
+          if (dlcF && s.dlc !== dlcF && !(dlcF === "V STAGE PACK" && s.dlc === "V Stage")) return false;
+          if (r2F === "in_r2" && !s.inR2) return false;
+          if (r2F === "not_r2" && s.inR2) return false;
+          return true;
+        });
+
+        tbody.innerHTML = rows.map((s) => {
+          const starsHtml = s.stars.b4 !== null
+            ? `<div class="star-strip">
+                <span class="star-pill">4B <b>${s.stars.b4}</b></span>
+                <span class="star-pill">5B <b>${s.stars.b5}</b></span>
+                <span class="star-pill">6B <b>${s.stars.b6}</b></span>
+                <span class="star-pill">8B <b>${s.stars.b8}</b></span>
+              </div>`
+            : `<span style="color:var(--fg-muted);font-family:var(--font-mono);font-size:11px;">No stars published yet</span>`;
+
+          const r2Cell = s.inR2
+            ? `<span class="badge badge-downloaded">IN STASH</span>`
+            : `<span class="badge badge-notr2">NOT IN R2 STASH</span>`;
+
+          return `
+            <tr class="${s.inR2 ? "" : "row-not-in-r2"}">
+              <td style="font-family:var(--font-mono);color:var(--fg-secondary);">${s.id}</td>
+              <td style="font-family:var(--font-mono);color:var(--fg-muted);">${s.code || "—"}</td>
+              <td title="${s.title}">
+                <div style="font-weight:500;color:var(--fg-primary);overflow:hidden;text-overflow:ellipsis;">${s.title}</div>
+                ${s.kr !== s.title ? `<div style="font-size:10.5px;color:var(--fg-muted);overflow:hidden;text-overflow:ellipsis;">${s.kr}</div>` : ""}
+              </td>
+              <td style="color:var(--fg-secondary);">${s.dlc === "V Stage" ? "V STAGE PACK" : s.dlc}</td>
+              <td style="color:var(--fg-secondary);">${s.artist}</td>
+              <td>${starsHtml}</td>
+              <td>${r2Cell}</td>
+              <td style="text-align:right;">
+                <div style="display:inline-flex;gap:6px;">
+                  <button class="btn btn-xs" ${s.inR2 ? "" : "disabled"} data-jump-catalog="${s.id}">View in Songs</button>
+                  <button class="btn btn-xs btn-accent" data-open-modal="${s.id}">Inspect / Download</button>
+                </div>
+              </td>
+            </tr>
+          `;
+        }).join("");
+      }
+
+      function renderGears() {
+        const grid = document.getElementById("gearsGrid");
+        const list = GEARS.filter((g) => state.gearCategory === "all" || g.category === state.gearCategory);
+        grid.innerHTML = list.map((g) => {
+          const isInsp = state.inspectedType === "gear" && state.inspectedId === g.id;
+          const layersHtml = g.layers.length
+            ? g.layers.map((src) => `<img src="${src}" alt="${g.displayName}" />`).join("")
+            : `<div style="font-family:var(--font-mono);font-size:11px;color:var(--fg-muted);text-align:center;">${g.category}<br/><span style="color:${g.accentColor};">${g.fileCount} assets</span></div>`;
+          return `
+            <article class="gear-card ${isInsp ? "inspected" : ""}" data-inspect-gear="${g.id}">
+              <div class="gear-accent-bar" style="background:${g.accentColor};"></div>
+              <div class="gear-preview-stage">
+                <div style="position:absolute;top:7px;left:7px;"><span class="chk"></span></div>
+                <div style="position:absolute;top:7px;right:7px;">${badge(g.status)}</div>
+                <div class="gear-layer-stack">${layersHtml}</div>
+              </div>
+              <div class="gear-card-body">
+                <div class="gear-title">
+                  <span>${g.displayName}</span>
+                  <span class="gear-swatch" style="background:${g.accentColor};" title="${g.accentColor}"></span>
+                </div>
+                <div class="gear-meta">
+                  <span>${g.id}</span>
+                  <span>${g.fileCount} files · ${g.size}</span>
+                </div>
+              </div>
+            </article>
+          `;
+        }).join("");
+      }
+
+      function renderInspector() {
+        const idle = document.getElementById("inspIdleState");
+        const pop = document.getElementById("inspPopulated");
+
+        if (!state.inspectedType) {
+          idle.style.display = "flex";
+          pop.style.display = "none";
+          return;
+        }
+        idle.style.display = "none";
+        pop.style.display = "flex";
+
+        if (state.inspectedType === "song") {
+          const s = SONGS.find((x) => x.id === state.inspectedId);
+          if (!s) return;
+          const imgHtml = s.img
+            ? `<img src="${s.img}" alt="${s.title}" />`
+            : `<div class="song-card-fallback"><div class="mono-big">${s.fallbackTag}</div><div class="mono-sub">${s.dlc}</div></div>`;
+
+          pop.innerHTML = `
+            <div class="insp-hero">
+              <div class="insp-eyecatch-wrap">
+                ${imgHtml}
+                <div class="insp-eyecatch-overlay">
+                  <span class="badge badge-accent">${s.eyecatchSource}</span>
+                  ${badge(s.status)}
+                </div>
+              </div>
+              <div class="insp-kind-row">
+                <span class="inspector-kind">SONG · ${s.dlc.toUpperCase()}</span>
+                <span class="song-id-chip">[${s.id}] · ${s.code}</span>
+              </div>
+              <div class="inspector-title">${s.title}</div>
+              <div class="inspector-sub">${s.artist} · ${s.size}</div>
+              <div class="inspector-path">By_DLC/${s.dlc}/Songs/${s.title} - ${s.artist} [${s.id}]/</div>
+
+              <div class="preview-player">
+                <div class="preview-player-top">
+                  <button class="play-circle" title="Play preview">${ICONS.play}</button>
+                  <div class="preview-track"><div class="preview-track-fill"></div></div>
+                  <span class="preview-time">0:12 / 0:32</span>
+                  <div class="media-switch">
+                    <button class="active">.ogg</button>
+                    <button>.webm</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="inspector-files-wrap">
+              <div class="inspector-files-bar">
+                <span>R2 Song Contents</span>
+                <span>${s.chartFiles.length + s.previewFiles.length} entries</span>
+              </div>
+              <div class="inspector-files-list">
+                <div class="insp-group-hdr"><span>Chart and OGG/</span><span>${s.chartFiles.length} items</span></div>
+                ${s.chartFiles.map((f) => `
+                  <div class="insp-row">
+                    <span class="chk"></span>
+                    <span class="insp-name" title="${f.name}">${f.name}</span>
+                    <span class="badge ${f.tag === "MV" ? "badge-accent" : "badge-missing"}" style="height:16px;font-size:9px;">${f.tag}</span>
+                    <span class="insp-size">${f.size}</span>
+                  </div>
+                `).join("")}
+                <div class="insp-group-hdr"><span>Preview/</span><span>${s.previewFiles.length} items</span></div>
+                ${s.previewFiles.map((f) => `
+                  <div class="insp-row">
+                    <span class="chk"></span>
+                    <span class="insp-name" title="${f.name}">${f.name}</span>
+                    <span class="badge badge-downloaded" style="height:16px;font-size:9px;">${f.tag}</span>
+                    <span class="insp-size">${f.size}</span>
+                  </div>
+                `).join("")}
+              </div>
+            </div>
+          `;
+        } else if (state.inspectedType === "gear") {
+          const g = GEARS.find((x) => x.id === state.inspectedId);
+          if (!g) return;
+          const layersHtml = g.layers.map((src) => `<img src="${src}" alt="${g.displayName}" />`).join("");
+          pop.innerHTML = `
+            <div class="insp-hero">
+              <div class="gear-preview-stage" style="height:142px;border-radius:6px;border:1px solid var(--border);margin-bottom:10px;">
+                <div style="position:absolute;top:0;left:0;right:0;height:3px;background:${g.accentColor};"></div>
+                <div class="gear-layer-stack" style="width:120px;height:122px;">${layersHtml}</div>
+                <span style="position:absolute;bottom:7px;right:8px;font-family:var(--font-mono);font-size:10px;color:${g.accentColor};background:rgba(12,13,16,0.85);padding:1px 6px;border-radius:3px;border:1px solid var(--border);">accent ${g.accentColor}</span>
+              </div>
+              <div class="insp-kind-row">
+                <span class="inspector-kind" style="color:${g.accentColor};">${g.category.toUpperCase()}</span>
+                ${badge(g.status)}
+              </div>
+              <div class="inspector-title">${g.displayName} (${g.id})</div>
+              <div class="inspector-sub">${g.fileCount} files · ${g.size} · Modes: 4B / 5B / 6B / 8B</div>
+              <div class="inspector-path">${g.prefix}</div>
+            </div>
+            <div class="inspector-files-wrap">
+              <div class="inspector-files-bar">
+                <span>Gear Layers &amp; Manifest</span>
+                <span>${g.files.length} files</span>
+              </div>
+              <div class="inspector-files-list">
+                ${g.files.map((f) => `
+                  <div class="insp-row">
+                    <span class="chk"></span>
+                    <span class="insp-name">${f.name}</span>
+                    <span class="badge badge-accent" style="height:16px;font-size:9px;">${f.tag}</span>
+                    <span class="insp-size">${f.size}</span>
+                  </div>
+                `).join("")}
+              </div>
+            </div>
+          `;
+        }
+      }
+
+      function renderModal() {
+        const backdrop = document.getElementById("sheetModal");
+        if (!state.modalOpen) {
+          backdrop.classList.remove("open");
+          return;
+        }
+        backdrop.classList.add("open");
+        const s = SONGS.find((x) => x.id === state.modalSongId) || SONGS[4];
+
+        document.getElementById("modalSongId").textContent = `[${s.id}]`;
+        document.getElementById("modalTitle").textContent = s.title;
+        document.getElementById("modalMeta").textContent = `${s.artist} · ${s.dlc} · Code: ${s.code || "—"}`;
+        document.getElementById("modalR2Badge").className = s.inR2 ? "badge badge-downloaded" : "badge badge-notr2";
+        document.getElementById("modalR2Badge").textContent = s.inR2 ? "IN R2 STASH" : "NOT IN R2 STASH";
+        document.getElementById("modalBtnViewSongs").disabled = !s.inR2;
+        document.getElementById("modalDlPreview").disabled = !s.inR2;
+        document.getElementById("modalDlMv").disabled = !s.inR2;
+        document.getElementById("modalDlChart").disabled = !s.inR2;
+        document.getElementById("modalFooterPath").textContent = s.inR2
+          ? `By_DLC/${s.dlc}/Songs/${s.title} - ${s.artist} [${s.id}]/`
+          : "Spreadsheet entry only — no matching song folder in R2 bucket";
+
+        const imgHtml = s.img
+          ? `<img src="${s.img}" alt="${s.title}" style="width:100%;height:100%;object-fit:cover;display:block;" />`
+          : `<div class="song-card-fallback"><div class="mono-big">${s.fallbackTag}</div><div class="mono-sub">${s.dlc}</div></div>`;
+
+        const fmtCell = (v, cls) => v !== null ? `<span class="diff-chip ${cls}">${v}</span>` : `<span style="color:var(--fg-muted);">—</span>`;
+
+        const matrix = `
+          <table class="diff-matrix">
+            <thead>
+              <tr><th>Mode</th><th>Stars</th><th>NM</th><th>HD</th><th>MX</th><th>SC</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><b>4B</b></td><td>${s.stars.b4 ?? "—"}★</td><td>${fmtCell(s.diff.b4[0], "nm")}</td><td>${fmtCell(s.diff.b4[1], "hd")}</td><td>${fmtCell(s.diff.b4[2], "mx")}</td><td>${fmtCell(s.diff.b4[3], "sc")}</td></tr>
+              <tr><td><b>5B</b></td><td>${s.stars.b5 ?? "—"}★</td><td>${fmtCell(s.diff.b5[0], "nm")}</td><td>${fmtCell(s.diff.b5[1], "hd")}</td><td>${fmtCell(s.diff.b5[2], "mx")}</td><td>${fmtCell(s.diff.b5[3], "sc")}</td></tr>
+              <tr><td><b>6B</b></td><td>${s.stars.b6 ?? "—"}★</td><td>${fmtCell(s.diff.b6[0], "nm")}</td><td>${fmtCell(s.diff.b6[1], "hd")}</td><td>${fmtCell(s.diff.b6[2], "mx")}</td><td>${fmtCell(s.diff.b6[3], "sc")}</td></tr>
+              <tr><td><b>8B</b></td><td>${s.stars.b8 ?? "—"}★</td><td>${fmtCell(s.diff.b8[0], "nm")}</td><td>${fmtCell(s.diff.b8[1], "hd")}</td><td>${fmtCell(s.diff.b8[2], "mx")}</td><td>${fmtCell(s.diff.b8[3], "sc")}</td></tr>
+            </tbody>
+          </table>
+        `;
+
+        const r2Panel = s.inR2
+          ? `
+            <div style="border:1px solid var(--border);border-radius:6px;overflow:hidden;background:var(--bg-panel);">
+              <div class="insp-group-hdr"><span>Chart and OGG/</span><span>${s.chartFiles.length} entries</span></div>
+              ${s.chartFiles.map((f) => `<div class="insp-row"><span></span><span class="insp-name">${f.name}</span><span class="badge ${f.tag === "MV" ? "badge-accent" : "badge-missing"}" style="height:16px;font-size:9px;">${f.tag}</span><span class="insp-size">${f.size}</span></div>`).join("")}
+              <div class="insp-group-hdr"><span>Preview/</span><span>${s.previewFiles.length} entries</span></div>
+              ${s.previewFiles.map((f) => `<div class="insp-row"><span></span><span class="insp-name">${f.name}</span><span class="badge badge-downloaded" style="height:16px;font-size:9px;">${f.tag}</span><span class="insp-size">${f.size}</span></div>`).join("")}
+            </div>
+          `
+          : `<div class="panel-card" style="color:var(--badge-err-fg);">Not present in R2 stash. Only spreadsheet metadata is available.</div>`;
+
+        document.getElementById("modalBody").innerHTML = `
+          <div style="display:flex;flex-direction:column;gap:10px;">
+            <div class="insp-eyecatch-wrap" style="margin-bottom:0;">
+              ${imgHtml}
+              <div class="insp-eyecatch-overlay"><span class="badge badge-accent">${s.eyecatchSource}</span>${badge(s.status)}</div>
+            </div>
+            <div class="preview-player" style="margin-top:0;">
+              <div style="font-size:10.5px;font-weight:600;color:var(--fg-secondary);text-transform:uppercase;letter-spacing:0.05em;">Preview Media Player</div>
+              <div class="preview-player-top">
+                <button class="play-circle">${ICONS.play}</button>
+                <div class="preview-track"><div class="preview-track-fill" style="width:52%;"></div></div>
+                <span class="preview-time">0:17 / 0:32</span>
+                <div class="media-switch"><button class="active">.ogg</button><button>.webm</button></div>
+              </div>
+            </div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:12px;">
+            <div>
+              <div style="font-size:10.5px;font-weight:600;color:var(--fg-muted);text-transform:uppercase;letter-spacing:0.05em;margin-bottom:6px;">Full Difficulty Matrix (4B / 5B / 6B / 8B)</div>
+              ${matrix}
+            </div>
+            <div>
+              <div style="font-size:10.5px;font-weight:600;color:var(--fg-muted);text-transform:uppercase;letter-spacing:0.05em;margin-bottom:6px;">R2 Bucket Contents</div>
+              ${r2Panel}
+            </div>
+          </div>
+        `;
+      }
+
+      function applyView(viewName) {
+        state.view = viewName;
+        document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.view === viewName));
+        document.querySelectorAll(".view-panel").forEach((p) => p.classList.toggle("active", p.id === "view-" + viewName));
+        const showInspector = viewName === "browse" || viewName === "catalog" || viewName === "gears";
+        document.getElementById("inspectorPane").classList.toggle("hidden", !showInspector);
+        document.getElementById("paneResizer").classList.toggle("hidden", !showInspector);
+        const grid = document.getElementById("actionsGrid");
+        if (viewName === "gears") {
+          grid.innerHTML = `
+            <div class="actions-row-top">
+              <button class="btn btn-primary" style="height:30px;">Download Gear Pack</button>
+              <button class="btn" style="height:30px;">Sync Missing</button>
+            </div>
+            <button class="btn btn-sm">Download Selected Category</button>
+            <button class="btn btn-sm">Download Checked Files</button>
+          `;
+        } else {
+          grid.innerHTML = `
+            <div class="actions-row-top">
+              <button class="btn btn-primary" style="height:30px;">Download Songs (Chart + OGG)</button>
+              <button class="btn" style="height:30px;">Sync Missing</button>
+            </div>
+            <button class="btn btn-sm">Songs + MV</button>
+            <button class="btn btn-sm">Download Preview/</button>
+          `;
+        }
+      }
+
+      function syncAll() {
+        renderTree();
+        renderCatalog();
+        renderSheet();
+        renderGears();
+        renderInspector();
+        renderModal();
+      }
+
+      window.__setMockupState = function (patch) {
+        Object.assign(state, patch);
+        applyView(state.view);
+        syncAll();
+      };
+
+      document.addEventListener("DOMContentLoaded", () => {
+        document.querySelectorAll(".nav-item").forEach((b) => {
+          b.addEventListener("click", () => {
+            state.inspectedType = null;
+            state.inspectedId = null;
+            applyView(b.dataset.view);
+            syncAll();
+          });
+        });
+
+        document.addEventListener("click", (e) => {
+          const songBtn = e.target.closest("[data-inspect-song]");
+          if (songBtn) {
+            state.inspectedType = "song";
+            state.inspectedId = parseInt(songBtn.dataset.inspectSong, 10);
+            syncAll();
+            return;
+          }
+          const gearCard = e.target.closest("[data-inspect-gear]");
+          if (gearCard) {
+            state.inspectedType = "gear";
+            state.inspectedId = gearCard.dataset.inspectGear;
+            syncAll();
+            return;
+          }
+          const modalBtn = e.target.closest("[data-open-modal]");
+          if (modalBtn) {
+            state.modalSongId = parseInt(modalBtn.dataset.openModal, 10);
+            state.modalOpen = true;
+            renderModal();
+            return;
+          }
+          const jumpBtn = e.target.closest("[data-jump-catalog]");
+          if (jumpBtn) {
+            state.modalOpen = false;
+            state.inspectedType = "song";
+            state.inspectedId = parseInt(jumpBtn.dataset.jumpCatalog, 10);
+            applyView("catalog");
+            syncAll();
+          }
+        });
+
+        document.getElementById("btnCatGrid").addEventListener("click", () => {
+          state.catalogMode = "grid";
+          document.getElementById("btnCatGrid").classList.add("active");
+          document.getElementById("btnCatCompact").classList.remove("active");
+          renderCatalog();
+        });
+        document.getElementById("btnCatCompact").addEventListener("click", () => {
+          state.catalogMode = "compact";
+          document.getElementById("btnCatCompact").classList.add("active");
+          document.getElementById("btnCatGrid").classList.remove("active");
+          renderCatalog();
+        });
+        document.getElementById("catDlcSelect").addEventListener("change", renderCatalog);
+        document.getElementById("sheetDlcFilter").addEventListener("change", renderSheet);
+        document.getElementById("sheetR2Filter").addEventListener("change", renderSheet);
+        document.getElementById("gearsTabsBar").addEventListener("click", (e) => {
+          const tab = e.target.closest("[data-gcat]");
+          if (!tab) return;
+          state.gearCategory = tab.dataset.gcat;
+          document.querySelectorAll(".gear-tab").forEach((t) => t.classList.toggle("active", t === tab));
+          renderGears();
+        });
+        document.getElementById("modalBtnClose").addEventListener("click", () => {
+          state.modalOpen = false;
+          renderModal();
+        });
+
+        const params = new URLSearchParams(window.location.search);
+        const shot = params.get("shot");
+        if (shot === "02") {
+          window.__setMockupState({ view: "browse", inspectedType: "song", inspectedId: 857 });
+        } else if (shot === "03") {
+          window.__setMockupState({ view: "catalog", inspectedType: null, inspectedId: null });
+        } else if (shot === "04") {
+          window.__setMockupState({ view: "sheet", inspectedType: null, inspectedId: null });
+        } else if (shot === "05") {
+          window.__setMockupState({ view: "sheet", modalOpen: true, modalSongId: 742 });
+        } else if (shot === "06") {
+          window.__setMockupState({ view: "gears", inspectedType: "gear", inspectedId: "GearBlueArchive" });
+        } else {
+          window.__setMockupState({ view: "browse", inspectedType: null, inspectedId: null });
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

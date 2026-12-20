@@ -2,7 +2,7 @@ use clap::Parser;
 use djmax_stash::cli::{
     build_config_from_cli, run_cli_command, run_selftest, setup_help_text, AppCli,
 };
-use djmax_stash::core::demo::{default_demo_objects, spawn_mock_server};
+use djmax_stash::core::demo::{full_demo_objects, spawn_mock_server};
 
 fn main() {
     let cli = AppCli::parse();
@@ -27,13 +27,13 @@ fn main() {
                 .is_err()
             {
                 if let Ok(srv) =
-                    spawn_mock_server("127.0.0.1:8787", "dev-token", "djmax/", default_demo_objects())
+                    spawn_mock_server("127.0.0.1:8787", "dev-token", "djmax/", full_demo_objects())
                         .await
                 {
                     cfg.api_url = srv.url;
                     cfg.token = srv.token;
                 } else if let Ok(srv) =
-                    spawn_mock_server("127.0.0.1:0", "dev-token", "djmax/", default_demo_objects())
+                    spawn_mock_server("127.0.0.1:0", "dev-token", "djmax/", full_demo_objects())
                         .await
                 {
                     cfg.api_url = srv.url;

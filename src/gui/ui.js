@@ -1,4 +1,4 @@
-(function () {
+(function (globalScope) {
   "use strict";
 
   const ICONS = {
@@ -9,66 +9,11 @@
     songs: '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M6 12V4l7-1.5V10.5"/><circle cx="4.5" cy="12" r="1.7"/><circle cx="11.5" cy="10.5" r="1.7"/></svg>',
     song: '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 11.5V3.5l4 1.2"/><circle cx="7" cy="11.5" r="2"/></svg>',
     folder: '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 1.8h4.5A1.5 1.5 0 0 1 14 6.3v5.2A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5V4.5z"/></svg>',
+    play: '<svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M4.5 3.2l8.5 4.8-8.5 4.8V3.2z"/></svg>',
+    pause: '<svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><rect x="4" y="3.2" width="2.8" height="9.6" rx="0.6"/><rect x="9.2" y="3.2" width="2.8" height="9.6" rx="0.6"/></svg>',
   };
 
-  const state = {
-    config: null,
-    signedInEmail: "",
-    activeView: "browse",
-    scanBusy: false,
-    transferRunning: false,
-    connected: false,
-
-    dlcs: [],
-    dlcMap: new Map(),
-    folderChildren: new Map(),
-    sizes: new Map(),      // prefix -> formatted
-    sizesBytes: new Map(), // prefix -> numeric bytes
-    checked: new Set(),
-    focusedId: "",
-    visibleRows: [],
-    navHistory: [],
-    navPos: -1,
-    treeSort: "name_asc",
-
-    filterText: "",
-    statusFilter: "all",
-
-    // Catalog view state
-    catalogDlcFilter: "",
-    catalogSortKey: "title",
-    catalogSortAsc: true,
-    catalogChecked: new Set(), // song id strings
-    catalogVisibleSongs: [],
-    catalogLoading: false,
-
-    // Inspector state
-    inspector: {
-      node: null,
-      relPath: "",
-      folders: [],
-      files: [],
-      checkedFiles: new Set(),
-    },
-
-    // Audit & Queue
-    auditReport: null,
-    queueState: { active: null, queued: [], history: [] },
-    logs: [],
-    logFilter: "all",
-    ctxTarget: null,
-  };
-
-  function $(id) {
-    return document.getElementById(id);
-  }
-
-  function post(payload) {
-    if (window.ipc && typeof window.ipc.postMessage === "function") {
-      window.ipc.postMessage(JSON.stringify(payload));
-    }
-  }
-
+  // ---- Pure Helpers (exported for Node tests) ----
   function escapeHtml(str) {
     return String(str ?? "")
       .replace(/&/g, "&amp;")
@@ -112,9 +57,599 @@
     }
   }
 
+  function buildAssetUrl(key) {
+    if (!key || !String(key).trim()) return "";
+    return `http://stash.localhost/asset?key=${encodeURIComponent(String(key))}`;
+  }
+
+  function dlcMonogram(name) {
+    const raw = String(name || "").trim();
+    if (!raw) return "DLC";
+    const lower = raw.toLowerCase();
+    if (lower === "portable 1") return "P1";
+    if (lower === "portable 2") return "P2";
+    if (lower === "portable 3") return "P3";
+    if (lower === "respect") return "RES";
+    if (lower === "respect v") return "RV";
+    if (lower === "v stage") return "VS";
+    if (lower === "guilty gear") return "GG";
+    if (lower.startsWith("v extension")) {
+      const num = raw.replace(/[^0-9]/g, "");
+      return "VE" + (num || "1");
+    }
+    if (lower.startsWith("v liberty")) {
+      const num = raw.replace(/[^0-9]/g, "");
+      return "VL" + (num || "1");
+    }
+    const words = raw.split(/[\s\-_]+/).filter(Boolean);
+    if (words.length >= 2) {
+      return words
+        .slice(0, 3)
+        .map((w) => w[0].toUpperCase())
+        .join("");
+    }
+    return raw.slice(0, 3).toUpperCase();
+  }
+
+  function splitSongTitleArtist(rawTitle, explicitIdNum) {
+    const raw = String(rawTitle || "").trim();
+    let idNum = explicitIdNum ?? null;
+    let withoutId = raw;
+    const m = raw.match(/^(.*?)\s*\[(\d+)\]\s*$/);
+    if (m) {
+      withoutId = m[1].trim();
+      if (idNum === null || idNum === undefined) {
+        idNum = parseInt(m[2], 10);
+      }
+    }
+    const sepIdx = withoutId.lastIndexOf(" - ");
+    if (sepIdx > 0) {
+      return {
+        name: withoutId.slice(0, sepIdx).trim(),
+        artist: withoutId.slice(sepIdx + 3).trim(),
+        idNum,
+      };
+    }
+    return { name: withoutId || raw, artist: "", idNum };
+  }
+
+  function resolveSongThumbnail(song, dlc, previewIndex) {
+    const media = (song && song.media) || null;
+    const idNum = song && (song.song_id_num ?? splitSongTitleArtist(song.title).idNum);
+    const idxEntry =
+      idNum !== null && idNum !== undefined && previewIndex
+        ? previewIndex[String(idNum)] || null
+        : null;
+
+    const eyecatchKey =
+      (media && media.eyecatch_key) || (idxEntry && idxEntry.eyecatch) || null;
+    const coverKey = (media && media.cover_key) || (idxEntry && idxEntry.cover) || null;
+    const dlcKey = (dlc && dlc.eyecatch_key) || null;
+
+    if (eyecatchKey) {
+      const source = coverKey && eyecatchKey === coverKey ? "Cover" : "Eyecatch";
+      return { url: buildAssetUrl(eyecatchKey), key: eyecatchKey, source, monogram: null };
+    }
+    if (coverKey) {
+      return { url: buildAssetUrl(coverKey), key: coverKey, source: "Cover", monogram: null };
+    }
+    if (dlcKey) {
+      return { url: buildAssetUrl(dlcKey), key: dlcKey, source: "DLC Capsule", monogram: null };
+    }
+    const mono = dlcMonogram((dlc && dlc.name) || (song && song.dlc) || "");
+    const tag = idNum !== null && idNum !== undefined ? `${mono} · ${idNum}` : mono;
+    return { url: null, key: null, source: "Monogram", monogram: tag };
+  }
+
+  function resolveSongPreviewMedia(song, previewIndex) {
+    const media = (song && song.media) || null;
+    const idNum = song && (song.song_id_num ?? splitSongTitleArtist(song.title).idNum);
+    const idxEntry =
+      idNum !== null && idNum !== undefined && previewIndex
+        ? previewIndex[String(idNum)] || null
+        : null;
+
+    const oggKey =
+      (media && media.preview_ogg_key) ||
+      (idxEntry && (idxEntry.previewOgg || idxEntry.preview_ogg)) ||
+      null;
+    const webmKey =
+      (media && media.preview_webm_key) ||
+      (idxEntry && (idxEntry.previewWebm || idxEntry.preview_webm)) ||
+      null;
+    const hasMv = Boolean(
+      (media && media.has_mv) || (idxEntry && (idxEntry.hasMv || idxEntry.has_mv))
+    );
+    return { oggKey, webmKey, hasMv };
+  }
+
+  function shouldShowInspectorPane(viewName) {
+    return viewName === "browse" || viewName === "catalog" || viewName === "gears";
+  }
+
+  /**
+   * Strict click-only invariant guard for the right-hand contents pane.
+   * Accepts either a DOM Element (with `.closest`) or a plain descriptor object
+   * `{ role, isCheckbox, isExpander, isBadge, isPreviewButton, kind }` for Node tests.
+   */
+  function canInspectClickTarget(target) {
+    if (!target) return false;
+
+    // Plain object descriptor (used in unit tests)
+    if (typeof target.closest !== "function") {
+      if (target.isCheckbox || target.isExpander || target.isBadge || target.isPreviewButton) {
+        return false;
+      }
+      return target.role === "song-name" || target.role === "gear-card";
+    }
+
+    // Real DOM Element
+    if (
+      target.closest('[data-action="check"]') ||
+      target.closest('[data-action="expand"]') ||
+      target.closest('[data-role="gear-check"]') ||
+      target.closest('[data-role="song-preview"]') ||
+      target.closest(".chk") ||
+      target.closest(".badge")
+    ) {
+      return false;
+    }
+
+    if (target.closest('[data-role="song-name"]')) return true;
+    if (target.closest('[data-role="gear-card"]')) return true;
+    return false;
+  }
+
+  function classifySongFileGroup(file) {
+    if (!file) return "other";
+    if (file.group === "chart" || file.group === "preview") return file.group;
+    const raw = String(file.display_name || file.key || "").toLowerCase();
+    if (raw.startsWith("preview/") || raw.includes("/preview/")) return "preview";
+    if (
+      raw.startsWith("chart") ||
+      raw.includes("/chart") ||
+      /\.(mp4|avi|mov|mkv|bik)$/i.test(raw)
+    ) {
+      return "chart";
+    }
+    return "other";
+  }
+
+  function extractSheetDifficultyMatrix(headers, cells) {
+    const norm = (headers || []).map((h) => String(h || "").trim().toLowerCase());
+    const getVal = (label) => {
+      const idx = norm.indexOf(label.toLowerCase());
+      if (idx < 0 || !cells || idx >= cells.length) return null;
+      const v = String(cells[idx] ?? "").trim();
+      return v === "" ? null : v;
+    };
+    return {
+      b4: { stars: getVal("4b stars"), nm: getVal("4b nm"), hd: getVal("4b hd"), mx: getVal("4b mx"), sc: getVal("4b sc") },
+      b5: { stars: getVal("5b stars"), nm: getVal("5b nm"), hd: getVal("5b hd"), mx: getVal("5b mx"), sc: getVal("5b sc") },
+      b6: { stars: getVal("6b stars"), nm: getVal("6b nm"), hd: getVal("6b hd"), mx: getVal("6b mx"), sc: getVal("6b sc") },
+      b8: { stars: getVal("8b stars"), nm: getVal("8b nm"), hd: getVal("8b hd"), mx: getVal("8b mx"), sc: getVal("8b sc") },
+    };
+  }
+
+  function normaliseDlcMatch(name) {
+    const s = String(name || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    return s.endsWith("pack") ? s.slice(0, -4) : s;
+  }
+
+  function isSheetRowInR2(row, previewIndex) {
+    if (!row) return false;
+    if (row.matched_prefix || row.matched_song_id) return true;
+    if (row.song_id !== null && row.song_id !== undefined && previewIndex) {
+      return Boolean(previewIndex[String(row.song_id)]);
+    }
+    return false;
+  }
+
+  function filterSheetRows(rows, opts, previewIndex) {
+    const needle = String((opts && opts.needle) || "").trim().toLowerCase();
+    const dlcFilter = String((opts && opts.dlcFilter) || "").trim();
+    const r2Filter = (opts && opts.r2Filter) || "all";
+    const dlcNorm = normaliseDlcMatch(dlcFilter);
+
+    return (rows || []).filter((r) => {
+      const inR2 = isSheetRowInR2(r, previewIndex);
+      if (r2Filter === "in_r2" && !inR2) return false;
+      if (r2Filter === "not_r2" && inR2) return false;
+      if (dlcFilter) {
+        const rowDlc = r.matched_dlc || r.dlc || "";
+        if (
+          rowDlc !== dlcFilter &&
+          r.dlc !== dlcFilter &&
+          normaliseDlcMatch(rowDlc) !== dlcNorm &&
+          normaliseDlcMatch(r.dlc) !== dlcNorm
+        ) {
+          return false;
+        }
+      }
+      if (needle) {
+        const hay = [
+          r.song_id,
+          r.song_code,
+          r.title_en,
+          r.title_kr,
+          r.dlc,
+          r.artist,
+          ...(r.cells || []),
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(needle)) return false;
+      }
+      return true;
+    });
+  }
+
+  function sortSheetRows(rows, sortKey, sortAsc, previewIndex) {
+    const dir = sortAsc === false ? -1 : 1;
+    return [...(rows || [])].sort((a, b) => {
+      if (sortKey === "id") {
+        return ((a.song_id ?? 999999) - (b.song_id ?? 999999)) * dir;
+      }
+      if (sortKey === "code") {
+        return String(a.song_code || "").localeCompare(String(b.song_code || "")) * dir;
+      }
+      if (sortKey === "dlc") {
+        return String(a.dlc || "").localeCompare(String(b.dlc || "")) * dir;
+      }
+      if (sortKey === "artist") {
+        return String(a.artist || "").localeCompare(String(b.artist || "")) * dir;
+      }
+      if (sortKey === "r2") {
+        const ra = isSheetRowInR2(a, previewIndex) ? 1 : 0;
+        const rb = isSheetRowInR2(b, previewIndex) ? 1 : 0;
+        if (ra !== rb) return (rb - ra) * dir;
+      }
+      const ta = String(a.title_en || a.title_kr || "");
+      const tb = String(b.title_en || b.title_kr || "");
+      return ta.localeCompare(tb, undefined, { numeric: true, sensitivity: "base" }) * dir;
+    });
+  }
+
+  function createInitialUiState() {
+    return {
+      config: null,
+      signedInEmail: "",
+      activeView: "browse",
+      scanBusy: false,
+      transferRunning: false,
+      connected: false,
+      rightPaneCollapsed: false,
+
+      dlcs: [],
+      dlcMap: new Map(),
+      folderChildren: new Map(),
+      sizes: new Map(),
+      sizesBytes: new Map(),
+      checked: new Set(),
+      focusedId: "",
+      visibleRows: [],
+      navHistory: [],
+      navPos: -1,
+      treeSort: "name_asc",
+
+      filterText: "",
+      statusFilter: "all",
+
+      eyecatchMap: { dlcs: {}, gear_packs: {} },
+      previewIndex: {},
+
+      catalogMode: "grid",
+      catalogDlcFilter: "",
+      catalogSortKey: "title",
+      catalogSortAsc: true,
+      catalogChecked: new Set(),
+      catalogVisibleSongs: [],
+      catalogLoading: false,
+      catalogHighlightSongId: "",
+      pendingCatalogJump: null,
+
+      sheetWorkbook: null,
+      sheetLoading: false,
+      sheetError: "",
+      activeSheetTab: "Songs",
+      sheetDlcFilter: "",
+      sheetR2Filter: "all",
+      sheetSortKey: "id",
+      sheetSortAsc: true,
+
+      gearsEntries: [],
+      gearsLoading: false,
+      gearsCategory: "all",
+      gearsChecked: new Set(),
+
+      // Click-only right-hand contents pane state (MUST start idle!)
+      inspector: {
+        active: false,
+        loading: false,
+        kind: null, // "song" | "gear"
+        id: null,
+        node: null,
+        title: "",
+        subtitle: "",
+        prefix: "",
+        relPath: "",
+        dlcName: "",
+        songIdNum: null,
+        song: null,
+        gear: null,
+        media: null,
+        dlcEyecatchKey: null,
+        previewLayers: [],
+        modes: [],
+        accentColor: "#7aa8e8",
+        local: null,
+        totalBytes: 0,
+        folders: [],
+        files: [],
+        checkedFiles: new Set(),
+      },
+
+      modal: {
+        open: false,
+        loading: false,
+        row: null,
+        headers: [],
+        popupData: null,
+        mediaMode: "ogg",
+      },
+
+      player: {
+        scope: null, // "inspector" | "modal" | "catalog"
+        songKey: null,
+        mode: "ogg", // "ogg" | "webm"
+        playing: false,
+        currentTime: 0,
+        duration: 0,
+        url: "",
+      },
+
+      auditReport: null,
+      queueState: { active: null, queued: [], history: [] },
+      logs: [],
+      logFilter: "all",
+      ctxTarget: null,
+    };
+  }
+
+  function clearInspectorToIdle(st) {
+    st.inspector = {
+      active: false,
+      loading: false,
+      kind: null,
+      id: null,
+      node: null,
+      title: "",
+      subtitle: "",
+      prefix: "",
+      relPath: "",
+      dlcName: "",
+      songIdNum: null,
+      song: null,
+      gear: null,
+      media: null,
+      dlcEyecatchKey: null,
+      previewLayers: [],
+      modes: [],
+      accentColor: "#7aa8e8",
+      local: null,
+      totalBytes: 0,
+      folders: [],
+      files: [],
+      checkedFiles: new Set(),
+    };
+  }
+
+  function applyIncomingEventToState(st, ev) {
+    if (!ev || !ev.type) return;
+    switch (ev.type) {
+      case "scan_reset": {
+        st.dlcs = [];
+        st.dlcMap.clear();
+        st.folderChildren.clear();
+        st.sizes.clear();
+        st.sizesBytes.clear();
+        st.checked.clear();
+        st.catalogChecked.clear();
+        st.gearsChecked.clear();
+        st.focusedId = "";
+        st.connected = false;
+        st.sheetWorkbook = null;
+        st.gearsEntries = [];
+        clearInspectorToIdle(st);
+        break;
+      }
+      case "assets_meta_loaded": {
+        st.eyecatchMap = ev.eyecatch_map || { dlcs: {}, gear_packs: {} };
+        st.previewIndex = ev.preview_index || {};
+        break;
+      }
+      case "dlc_added": {
+        st.connected = true;
+        const d = ev.dlc;
+        if (d && !st.dlcMap.has(d.name)) {
+          const model = {
+            id: "dlc:" + d.name,
+            name: d.name,
+            prefix: d.prefix,
+            eyecatch_key: d.eyecatch_key || null,
+            local: d.local,
+            open: false,
+            songsOpen: false,
+            songsLoaded: false,
+            songsLoading: false,
+            songs: [],
+            folders: d.folders || [],
+          };
+          st.dlcs.push(model);
+          st.dlcMap.set(d.name, model);
+        }
+        break;
+      }
+      case "scan_done": {
+        st.connected = true;
+        if (ev.signed_in_email) st.signedInEmail = ev.signed_in_email;
+        // Strict click-only invariant: NEVER auto-populate st.inspector on scan_done!
+        break;
+      }
+      case "songs_loaded": {
+        const dlc = st.dlcMap.get(ev.dlc_name);
+        if (dlc) {
+          dlc.songsLoading = false;
+          dlc.songsLoaded = true;
+          dlc.songs = ev.songs || [];
+          if (ev.dlc_local) dlc.local = ev.dlc_local;
+          if (st.checked.has("dlc:" + dlc.name) || st.checked.has("songs:" + dlc.name)) {
+            for (const s of dlc.songs) st.checked.add("song:" + s.id);
+          }
+        }
+        break;
+      }
+      case "sheet_loaded": {
+        st.sheetLoading = false;
+        st.sheetError = "";
+        st.sheetWorkbook = ev.workbook || null;
+        if (
+          st.sheetWorkbook &&
+          st.sheetWorkbook.sheets &&
+          st.sheetWorkbook.sheets.length > 0 &&
+          !st.sheetWorkbook.sheets.some((t) => t.name === st.activeSheetTab)
+        ) {
+          st.activeSheetTab = st.sheetWorkbook.sheets[0].name;
+        }
+        break;
+      }
+      case "sheet_error": {
+        st.sheetLoading = false;
+        st.sheetError = ev.error || "Failed to load spreadsheet";
+        break;
+      }
+      case "song_popup_loaded": {
+        st.modal.loading = false;
+        st.modal.popupData = ev;
+        const m = ev.media || {};
+        if (m.preview_ogg_key) st.modal.mediaMode = "ogg";
+        else if (m.preview_webm_key) st.modal.mediaMode = "webm";
+        break;
+      }
+      case "gears_assets_loaded": {
+        st.gearsLoading = false;
+        st.gearsEntries = ev.entries || [];
+        break;
+      }
+      case "inspector_loaded": {
+        const kind = ev.kind || st.inspector.kind || "song";
+        if (kind !== "song" && kind !== "gear") {
+          break;
+        }
+        st.inspector.active = true;
+        st.inspector.loading = false;
+        st.inspector.kind = kind;
+        st.inspector.prefix = ev.prefix || "";
+        st.inspector.relPath = ev.rel_path || "";
+        st.inspector.local = ev.local || null;
+        st.inspector.totalBytes = ev.total_bytes || 0;
+        st.inspector.folders = ev.folders || [];
+        st.inspector.files = ev.files || [];
+        st.inspector.checkedFiles = new Set();
+        if (kind === "song") {
+          st.inspector.dlcName = ev.dlc_name || "";
+          st.inspector.songIdNum = ev.song_id_num ?? null;
+          st.inspector.song = ev.song || st.inspector.song;
+          st.inspector.media = ev.media || null;
+          st.inspector.dlcEyecatchKey = ev.dlc_eyecatch_key || null;
+          const parsed = splitSongTitleArtist(
+            ev.song_title || st.inspector.title,
+            st.inspector.songIdNum
+          );
+          st.inspector.title = parsed.name || ev.song_title || st.inspector.title;
+          st.inspector.subtitle = parsed.artist;
+          if (st.inspector.song) {
+            st.inspector.id = st.inspector.song.id || `${st.inspector.dlcName}/${ev.song_title}`;
+          }
+        } else if (kind === "gear") {
+          st.inspector.id = ev.gear_id || st.inspector.id;
+          st.inspector.title = ev.display_name || st.inspector.title;
+          st.inspector.subtitle = ev.category || "Gear";
+          st.inspector.accentColor = ev.accent_color || "#7aa8e8";
+          st.inspector.previewLayers = ev.preview_layers || [];
+          st.inspector.modes = ev.modes || [];
+        }
+        break;
+      }
+      case "local_status_refreshed": {
+        const dlcStatuses = ev.dlcs || {};
+        const folderStatuses = ev.folders || {};
+        const songStatuses = ev.songs || {};
+        for (const dlc of st.dlcs) {
+          if (dlcStatuses[dlc.name]) dlc.local = dlcStatuses[dlc.name];
+          for (const f of dlc.folders) {
+            if (folderStatuses[f.prefix]) f.local = folderStatuses[f.prefix];
+          }
+          for (const s of dlc.songs) {
+            if (songStatuses[s.id]) s.local = songStatuses[s.id];
+          }
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  // ---- Node.js Export Guard (for Milestone 5 automated tests) ----
+  const exportedApi = {
+    escapeHtml,
+    humanBytes,
+    humanDuration,
+    usesCloudflareAccessUrl,
+    buildAssetUrl,
+    dlcMonogram,
+    splitSongTitleArtist,
+    resolveSongThumbnail,
+    resolveSongPreviewMedia,
+    shouldShowInspectorPane,
+    canInspectClickTarget,
+    classifySongFileGroup,
+    extractSheetDifficultyMatrix,
+    isSheetRowInR2,
+    filterSheetRows,
+    sortSheetRows,
+    createInitialUiState,
+    clearInspectorToIdle,
+    applyIncomingEventToState,
+  };
+
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = exportedApi;
+  }
+
+  if (typeof document === "undefined" || typeof window === "undefined") {
+    return;
+  }
+
+  // ---- Browser / WebView2 Runtime ----
+  const state = createInitialUiState();
+  let activeAudioEl = null;
+
+  function $(id) {
+    return document.getElementById(id);
+  }
+
+  function post(payload) {
+    if (window.ipc && typeof window.ipc.postMessage === "function") {
+      window.ipc.postMessage(JSON.stringify(payload));
+    }
+  }
+
   let toastTimer = null;
   function showToast(msg) {
     const el = $("toast");
+    if (!el) return;
     el.textContent = msg;
     el.classList.add("visible");
     clearTimeout(toastTimer);
@@ -146,11 +681,12 @@
 
   function renderLogs() {
     const list = $("logList");
+    if (!list) return;
     const filt = state.logFilter;
-    const filtered = filt === "warn"
-      ? state.logs.filter((l) => l.level === "warn" || l.level === "error")
-      : state.logs;
-
+    const filtered =
+      filt === "warn"
+        ? state.logs.filter((l) => l.level === "warn" || l.level === "error")
+        : state.logs;
     list.innerHTML = filtered
       .map(
         (l) =>
@@ -168,9 +704,9 @@
 
   function badgeHtml(status) {
     const st = (status || "missing").toLowerCase();
-    if (st === "downloaded") return '<span class="badge badge-downloaded">ON DISK</span>';
-    if (st === "partial") return '<span class="badge badge-partial">PARTIAL</span>';
-    return '<span class="badge badge-missing">MISSING</span>';
+    if (st === "downloaded") return '<span class="badge status-tag is-ok"><i class="dot"></i>On disk</span>';
+    if (st === "partial") return '<span class="badge status-tag is-warn"><i class="dot"></i>Partial</span>';
+    return '<span class="badge status-tag is-muted"><i class="dot"></i>Missing</span>';
   }
 
   function statusRank(st) {
@@ -179,7 +715,223 @@
     return 2;
   }
 
+  // ---- Media Preview Player Controller ----
+  function stopActivePlayer(rerender = false) {
+    if (activeAudioEl) {
+      try {
+        activeAudioEl.pause();
+        activeAudioEl.src = "";
+      } catch (_) {}
+      activeAudioEl = null;
+    }
+    document.querySelectorAll(".preview-video-stage video").forEach((videoEl) => {
+      try {
+        videoEl.pause();
+        videoEl.removeAttribute("src");
+        videoEl.load();
+      } catch (_) {}
+    });
+    document.querySelectorAll(".preview-video-stage").forEach((stageEl) => {
+      stageEl.style.display = "none";
+    });
+    state.player.playing = false;
+    state.player.currentTime = 0;
+    state.player.duration = 0;
+    state.player.url = "";
+    if (rerender) {
+      updatePlayerDomOnly();
+    }
+  }
+
+  function updatePlayerDomOnly() {
+    document.querySelectorAll("[data-player-scope]").forEach((box) => {
+      const scope = box.dataset.playerScope;
+      const isThis = state.player.scope === scope;
+      const btn = box.querySelector("[data-player-play]");
+      const fill = box.querySelector("[data-player-fill]");
+      const timeEl = box.querySelector("[data-player-time]");
+      if (btn) {
+        btn.innerHTML = isThis && state.player.playing ? ICONS.pause : ICONS.play;
+      }
+      if (fill) {
+        const pct =
+          isThis && state.player.duration > 0
+            ? Math.min(100, (100 * state.player.currentTime) / state.player.duration)
+            : 0;
+        fill.style.width = pct.toFixed(1) + "%";
+      }
+      if (timeEl) {
+        const cur = isThis ? humanDuration(state.player.currentTime) : "0:00";
+        const dur = isThis && state.player.duration > 0 ? humanDuration(state.player.duration) : "--:--";
+        timeEl.textContent = `${cur} / ${dur}`;
+      }
+    });
+    if (state.activeView === "catalog") {
+      document.querySelectorAll("[data-role='song-preview']").forEach((btn) => {
+        const sid = btn.dataset.songId;
+        const active =
+          state.player.scope === "catalog" &&
+          state.player.songKey === sid &&
+          state.player.playing;
+        btn.classList.toggle("playing", active);
+        btn.innerHTML = `${active ? ICONS.pause : ICONS.play} ${active ? "Stop" : "Preview"}`;
+      });
+    }
+  }
+
+  function togglePlayMedia(scope, songKey, mode, oggKey, webmKey) {
+    const hasOgg = Boolean(oggKey);
+    const hasWebm = Boolean(webmKey);
+    if (!hasOgg && !hasWebm) {
+      showToast("No preview available for this song.");
+      return;
+    }
+    const primaryKey = hasOgg ? oggKey : webmKey;
+    const url = buildAssetUrl(primaryKey);
+    const webmUrl = hasWebm ? buildAssetUrl(webmKey) : "";
+
+    if (
+      state.player.scope === scope &&
+      state.player.songKey === songKey &&
+      state.player.url === url
+    ) {
+      const vid = document.querySelector(`[data-player-scope="${scope}"] video`);
+      if (activeAudioEl) {
+        if (activeAudioEl.paused) {
+          activeAudioEl.play().catch(() => {});
+          if (vid) vid.play().catch(() => {});
+          state.player.playing = true;
+        } else {
+          activeAudioEl.pause();
+          if (vid) vid.pause();
+          state.player.playing = false;
+        }
+        updatePlayerDomOnly();
+        return;
+      } else if (vid) {
+        if (vid.paused) {
+          vid.play().catch(() => {});
+          state.player.playing = true;
+        } else {
+          vid.pause();
+          state.player.playing = false;
+        }
+        updatePlayerDomOnly();
+        return;
+      }
+    }
+
+    stopActivePlayer(false);
+    state.player.scope = scope;
+    state.player.songKey = songKey;
+    state.player.mode = hasOgg && hasWebm ? "mix" : hasOgg ? "ogg" : "webm";
+    state.player.url = url;
+    state.player.playing = true;
+    state.player.currentTime = 0;
+    state.player.duration = 0;
+
+    let vidEl = null;
+    if (hasWebm && (scope === "inspector" || scope === "modal")) {
+      const box = document.querySelector(`[data-player-scope="${scope}"]`);
+      const stage = box && box.querySelector(".preview-video-stage");
+      vidEl = stage && stage.querySelector("video");
+      if (stage && vidEl) {
+        stage.style.display = "block";
+        vidEl.loop = true;
+        vidEl.muted = hasOgg;
+        vidEl.src = webmUrl;
+        if (!hasOgg) {
+          vidEl.onloadedmetadata = () => {
+            state.player.duration = vidEl.duration || 0;
+            updatePlayerDomOnly();
+          };
+          vidEl.ontimeupdate = () => {
+            state.player.currentTime = vidEl.currentTime || 0;
+            state.player.duration = vidEl.duration || state.player.duration;
+            updatePlayerDomOnly();
+          };
+          vidEl.play().catch(() => {
+            state.player.playing = false;
+            updatePlayerDomOnly();
+          });
+          updatePlayerDomOnly();
+          return;
+        }
+        vidEl.play().catch(() => {});
+      }
+    }
+
+    const audio = new Audio(url);
+    audio.loop = hasWebm;
+    activeAudioEl = audio;
+    audio.addEventListener("loadedmetadata", () => {
+      state.player.duration = audio.duration || 0;
+      updatePlayerDomOnly();
+    });
+    audio.addEventListener("timeupdate", () => {
+      state.player.currentTime = audio.currentTime || 0;
+      state.player.duration = audio.duration || state.player.duration;
+      updatePlayerDomOnly();
+    });
+    audio.addEventListener("ended", () => {
+      if (!audio.loop) {
+        state.player.playing = false;
+        state.player.currentTime = 0;
+        if (vidEl) vidEl.pause();
+        updatePlayerDomOnly();
+      }
+    });
+    audio.addEventListener("error", () => {
+      state.player.playing = false;
+      if (vidEl) vidEl.pause();
+      showToast("Could not play preview stream.");
+      updatePlayerDomOnly();
+    });
+    audio.play().catch(() => {
+      state.player.playing = false;
+      if (vidEl) vidEl.pause();
+      updatePlayerDomOnly();
+    });
+    updatePlayerDomOnly();
+  }
+
+  function renderPreviewPlayerHtml(scope, songKey, oggKey, webmKey, activeMode) {
+    const hasOgg = Boolean(oggKey);
+    const hasWebm = Boolean(webmKey);
+    const mode = activeMode || (hasOgg && hasWebm ? "mix" : hasOgg ? "ogg" : "webm");
+    const hasAny = hasOgg || hasWebm;
+    const isPlaying =
+      state.player.scope === scope && state.player.songKey === songKey && state.player.playing;
+    const formatLabel = hasOgg && hasWebm ? "OGG + WEBM" : hasOgg ? "OGG" : hasWebm ? "WEBM" : "NONE";
+    return `
+      <div class="preview-player" data-player-scope="${escapeHtml(scope)}" data-song-key="${escapeHtml(songKey)}" data-ogg="${escapeHtml(oggKey || "")}" data-webm="${escapeHtml(webmKey || "")}" data-mode="${escapeHtml(mode)}">
+        <div class="preview-player-top">
+          <button class="play-circle" type="button" data-player-play ${hasAny ? "" : "disabled"} title="${hasAny ? "Play / pause preview (OGG + looping WebM)" : "No preview file in R2"}">
+            ${isPlaying ? ICONS.pause : ICONS.play}
+          </button>
+          <div class="preview-track" data-player-seek>
+            <div class="preview-track-fill" data-player-fill style="width:0%;"></div>
+          </div>
+          <span class="preview-time" data-player-time>${hasAny ? "0:00 / --:--" : "No preview"}</span>
+          <span class="preview-format-label">${formatLabel}</span>
+        </div>
+        <div class="preview-video-stage" style="display:none;"><video playsinline loop muted></video></div>
+      </div>
+    `;
+  }
+
   // ---- View Switching ----
+  function syncRightPaneVisibility() {
+    const allowed = shouldShowInspectorPane(state.activeView);
+    const show = allowed && !state.rightPaneCollapsed;
+    $("inspectorPane").classList.toggle("hidden", !show);
+    $("paneResizer").classList.toggle("hidden", !show);
+    if ($("btnExpandInspector")) {
+      $("btnExpandInspector").style.display = allowed && state.rightPaneCollapsed ? "inline-flex" : "none";
+    }
+    renderActionsFooter();
+  }
+
   function switchView(viewName) {
     state.activeView = viewName;
     document.querySelectorAll(".nav-item").forEach((b) => {
@@ -188,10 +940,30 @@
     document.querySelectorAll(".view-panel").forEach((p) => {
       p.classList.toggle("active", p.id === "view-" + viewName);
     });
+    syncRightPaneVisibility();
+
     if (viewName === "catalog") {
+      if (state.connected && state.dlcs.some((d) => !d.songsLoaded) && !state.catalogLoading) {
+        state.catalogLoading = true;
+        post({ cmd: "load_all_songs" });
+      }
       renderCatalog();
+    } else if (viewName === "sheet") {
+      if (state.connected && !state.sheetWorkbook && !state.sheetLoading) {
+        state.sheetLoading = true;
+        post({ cmd: "load_sheet", force: false });
+      }
+      renderSheet();
+    } else if (viewName === "gears") {
+      if (state.connected && state.gearsEntries.length === 0 && !state.gearsLoading) {
+        state.gearsLoading = true;
+        post({ cmd: "load_gears_assets", force: false });
+      }
+      renderGears();
     } else if (viewName === "library") {
       post({ cmd: "run_local_audit" });
+    } else if (viewName === "settings") {
+      post({ cmd: "get_cache_stats" });
     }
   }
 
@@ -237,6 +1009,8 @@
 
     $("selDensity").value = cfg.ui_density || "compact";
     $("selDefaultSort").value = cfg.default_sort || "name_asc";
+    if ($("optAssetCache")) $("optAssetCache").checked = cfg.asset_cache_enabled !== false;
+    if ($("selAssetCacheLimit")) $("selAssetCacheLimit").value = String(cfg.asset_cache_limit_mb ?? 512);
     if (!state.treeSort) state.treeSort = cfg.default_sort || "name_asc";
     $("selTreeSort").value = state.treeSort;
     $("settingsSourcePath").textContent = cfg.source_path || "Defaults";
@@ -276,6 +1050,7 @@
     if (!cfg) return;
     const pills = [];
     if (cfg.missing_only) pills.push('<span class="badge badge-downloaded">MISSING ONLY</span>');
+    if (cfg.verify_md5 !== false) pills.push('<span class="badge badge-accent">MD5 VERIFY</span>');
     if (cfg.file_filter && cfg.file_filter !== "all") {
       pills.push(`<span class="badge badge-partial">${escapeHtml(cfg.file_filter.replace("_", "+").toUpperCase())}</span>`);
     }
@@ -321,6 +1096,8 @@
       open_after: $("optOpenAfter").checked,
       ui_density: $("selDensity").value,
       default_sort: $("selDefaultSort").value,
+      asset_cache_enabled: $("optAssetCache") ? $("optAssetCache").checked : true,
+      asset_cache_limit_mb: $("selAssetCacheLimit") ? parseInt($("selAssetCacheLimit").value, 10) || 0 : 512,
     };
   }
 
@@ -576,6 +1353,9 @@
 
           if (songsOpen && dlc.songsLoaded) {
             for (const song of matchingSongs) {
+              const songInfo = song.has_chart
+                ? (song.chart_dir || "Chart and OGG") + (song.has_preview ? " + Preview" : "")
+                : "No chart folder";
               rows.push({
                 id: "song:" + song.id,
                 parentId: "songs:" + dlc.name,
@@ -583,7 +1363,7 @@
                 depth: 2,
                 label: song.title,
                 localStatus: song.local ? song.local.status : "missing",
-                info: song.has_chart ? song.chart_dir || "Chart and OGG" : "No chart folder",
+                info: songInfo,
                 infoWarn: !song.has_chart,
                 size: state.sizes.get(song.prefix) || "",
                 hasChildren: false,
@@ -607,7 +1387,7 @@
           depth: 1,
           label: folder.name,
           localStatus: folder.local ? folder.local.status : "missing",
-          info: fc && fc.loading ? "Loading..." : "Assets",
+          info: fc && fc.loading ? "Loading..." : "DLC Asset Folder",
           infoWarn: false,
           size: state.sizes.get(folder.prefix) || "",
           hasChildren: true,
@@ -653,6 +1433,15 @@
     }
   }
 
+  function renderDlcThumbHtml(dlc) {
+    const mono = dlcMonogram(dlc.name);
+    if (dlc.eyecatch_key) {
+      const url = buildAssetUrl(dlc.eyecatch_key);
+      return `<div class="dlc-thumb"><img src="${escapeHtml(url)}" alt="${escapeHtml(dlc.name)}" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" /><div class="dlc-monogram" style="display:none;">${escapeHtml(mono)}</div></div>`;
+    }
+    return `<div class="dlc-thumb"><div class="dlc-monogram">${escapeHtml(mono)}</div></div>`;
+  }
+
   function renderTree() {
     buildVisibleRows();
     const container = $("treeRows");
@@ -667,7 +1456,7 @@
           "<div>No items match current filter</div><div class='tree-empty-sub'>Clear search or switch status filter to All.</div>";
       } else if (state.scanBusy) {
         empty.innerHTML =
-          "<div>Connecting to stash...</div><div class='tree-empty-sub'>Fetching bucket index and local disk status.</div>";
+          "<div>Connecting to stash...</div><div class='tree-empty-sub'>Fetching bucket index, eyecatches, and local disk status.</div>";
       }
       return;
     }
@@ -679,23 +1468,33 @@
       const chkState = getNodeCheckState(r);
       const isFocused = r.id === state.focusedId;
       const indentPx = r.depth * 18;
-      const iconSvg =
-        r.kind === "dlc"
-          ? ICONS.dlc
-          : r.kind === "songs_container"
-            ? ICONS.songs
-            : r.kind === "song"
-              ? ICONS.song
-              : ICONS.folder;
       const chkInner =
         chkState === "on" ? ICONS.check : chkState === "mixed" ? ICONS.minus : "";
+
+      let nameContent = "";
+      if (r.kind === "dlc") {
+        nameContent = `${renderDlcThumbHtml(r.dlc)}<span class="node-label" title="${escapeHtml(r.label)}">${escapeHtml(r.label)}</span>`;
+      } else if (r.kind === "song") {
+        const parsed = splitSongTitleArtist(r.label, r.song && r.song.song_id_num);
+        const isInsp =
+          state.inspector.active &&
+          state.inspector.kind === "song" &&
+          state.inspector.id === r.song.id;
+        const idChip =
+          parsed.idNum !== null && parsed.idNum !== undefined
+            ? `<span class="song-id-chip">[${parsed.idNum}]</span>`
+            : "";
+        nameContent = `<span class="node-icon">${ICONS.song}</span><button type="button" class="song-name-link${isInsp ? " active-insp" : ""}" data-role="song-name" data-tree-song-idx="${i}" title="Click song name to inspect contents">${escapeHtml(parsed.name || r.label)}</button>${idChip}`;
+      } else {
+        const iconSvg = r.kind === "songs_container" ? ICONS.songs : ICONS.folder;
+        nameContent = `<span class="node-icon">${iconSvg}</span><span class="node-label" title="${escapeHtml(r.label)}">${escapeHtml(r.label)}</span>`;
+      }
 
       html[i] = `<div class="tree-row${chkState !== "off" ? " checked" : ""}${isFocused ? " focused" : ""}" data-idx="${i}" data-kind="${r.kind}">
         <div class="tree-cell-name" style="padding-left:${indentPx}px">
           <span class="tree-expander${r.hasChildren ? "" : " leaf"}${r.open ? " open" : ""}" data-action="expand">${ICONS.chevron}</span>
           <span class="chk${chkState === "on" ? " on" : chkState === "mixed" ? " mixed" : ""}" data-action="check">${chkInner}</span>
-          <span class="node-icon">${iconSvg}</span>
-          <span class="node-label" title="${escapeHtml(r.label)}">${escapeHtml(r.label)}</span>
+          ${nameContent}
         </div>
         <div>${badgeHtml(r.localStatus)}</div>
         <div class="tree-cell-info${r.infoWarn ? " warn" : ""}" title="${escapeHtml(r.info)}">${escapeHtml(r.info)}</div>
@@ -755,9 +1554,7 @@
       return;
     }
     if (id.startsWith("songs:") || id.startsWith("song:")) {
-      const dlcName = id.startsWith("songs:")
-        ? id.slice(6)
-        : id.slice(5).split("/")[0];
+      const dlcName = id.startsWith("songs:") ? id.slice(6) : id.slice(5).split("/")[0];
       const dlc = state.dlcMap.get(dlcName);
       if (dlc) {
         dlc.open = true;
@@ -767,7 +1564,7 @@
     renderTree();
     const row = state.visibleRows.find((r) => r.id === id);
     if (row) {
-      focusRow(row, true, false);
+      focusRow(row, false);
       const idx = state.visibleRows.indexOf(row);
       const el = $("treeRows").querySelector(`[data-idx="${idx}"]`);
       if (el) el.scrollIntoView({ block: "nearest" });
@@ -808,38 +1605,365 @@
     }
   }
 
-  function focusRow(row, inspectNow, recordHistory = true) {
+  /**
+   * Focus a row in Stash Tree. NEVER populates the right-hand contents pane!
+   */
+  function focusRow(row, recordHistory = true) {
     if (!row) return;
     state.focusedId = row.id;
     if (recordHistory) pushNavHistory(row.id);
     renderTree();
     updateBreadcrumbs(row);
     updateSelectionSummary();
+  }
 
-    if (inspectNow) {
-      state.inspector.node = row;
-      state.inspector.checkedFiles.clear();
-      $("inspKind").textContent =
-        row.kind === "dlc"
-          ? "DLC PACKAGE"
-          : row.kind === "songs_container"
-            ? "SONG CONTAINER"
-            : row.kind === "song"
-              ? `SONG · ${row.dlc.name}`
-              : "ASSET FOLDER";
-      $("inspTitle").textContent = row.label;
-      $("inspPath").textContent = row.prefix;
-      $("inspFilesList").innerHTML = '<div class="insp-empty">Loading contents...</div>';
-      $("btnDownloadInspFiles").style.display = "none";
+  // ---- Click-Only Inspection Triggers ----
+  function inspectDlcPreview(dlc) {
+    if (!dlc) return;
+    stopActivePlayer(false);
+    const foldersCount = (dlc.folders || []).length;
+    state.inspector = {
+      active: true,
+      loading: false,
+      kind: "dlc",
+      id: dlc.id || `dlc:${dlc.name}`,
+      title: dlc.name,
+      subtitle: dlc.songsLoaded ? `${dlc.songs.length} songs · ${foldersCount} folders` : `${foldersCount} folders`,
+      prefix: dlc.prefix || "",
+      relPath: dlc.local ? dlc.local.rel_path || "" : "",
+      dlcName: dlc.name,
+      dlcEyecatchKey: dlc.eyecatch_key || null,
+      songIdNum: null,
+      song: null,
+      media: null,
+      accentColor: "#7aa8e8",
+      modes: [],
+      previewLayers: [],
+      local: dlc.local || null,
+      totalBytes: dlc.local ? dlc.local.bytes_remote || 0 : 0,
+      files: [],
+      checkedFiles: new Set(),
+    };
+    renderInspectorPane();
+    renderActionsFooter();
+  }
 
-      post({
-        cmd: "inspect_node",
-        kind: row.kind,
-        dlc_name: row.dlc ? row.dlc.name : "",
-        prefix: row.prefix,
-        song_title: row.song ? row.song.title : "",
-      });
+  function inspectSong(song, dlc) {
+    if (!song) return;
+    stopActivePlayer(false);
+    const parsed = splitSongTitleArtist(song.title, song.song_id_num);
+    const dlcObj = dlc || state.dlcMap.get(song.dlc) || null;
+    const mediaGuess = resolveSongPreviewMedia(song, state.previewIndex);
+
+    state.inspector.active = true;
+    state.inspector.loading = true;
+    state.inspector.kind = "song";
+    state.inspector.id = song.id;
+    state.inspector.title = parsed.name || song.title;
+    state.inspector.subtitle = parsed.artist;
+    state.inspector.prefix = song.prefix;
+    state.inspector.dlcName = song.dlc;
+    state.inspector.songIdNum = parsed.idNum;
+    state.inspector.song = song;
+    state.inspector.gear = null;
+    state.inspector.media = {
+      eyecatch_key: (song.media && song.media.eyecatch_key) || null,
+      cover_key: (song.media && song.media.cover_key) || null,
+      preview_ogg_key: mediaGuess.oggKey,
+      preview_webm_key: mediaGuess.webmKey,
+      has_mv: mediaGuess.hasMv,
+    };
+    state.inspector.dlcEyecatchKey = dlcObj ? dlcObj.eyecatch_key : null;
+    state.inspector.local = song.local || null;
+    state.inspector.files = [];
+    state.inspector.checkedFiles.clear();
+
+    renderInspectorPane();
+    if (state.activeView === "browse") renderTree();
+    if (state.activeView === "catalog") renderCatalog();
+
+    post({
+      cmd: "inspect_node",
+      kind: "song",
+      dlc_name: song.dlc,
+      prefix: song.prefix,
+      song_title: song.title,
+    });
+  }
+
+  function inspectGearEntry(gear) {
+    if (!gear) return;
+    stopActivePlayer(false);
+    state.inspector.active = true;
+    state.inspector.loading = true;
+    state.inspector.kind = "gear";
+    state.inspector.id = gear.id;
+    state.inspector.title = gear.display_name || gear.id;
+    state.inspector.subtitle = gear.category || "RespectV Gears";
+    state.inspector.prefix = gear.prefix;
+    state.inspector.accentColor = gear.accent_color || "#7aa8e8";
+    state.inspector.gear = gear;
+    state.inspector.song = null;
+    state.inspector.previewLayers = gear.thumbnail_key ? [gear.thumbnail_key] : [];
+    state.inspector.modes = [];
+    state.inspector.local = gear.local_status || null;
+    state.inspector.files = [];
+    state.inspector.checkedFiles.clear();
+
+    renderInspectorPane();
+    renderGears();
+    renderActionsFooter();
+
+    post({
+      cmd: "inspect_gear",
+      gear_id: gear.id,
+      category: gear.category,
+      display_name: gear.display_name,
+      accent_color: gear.accent_color,
+      prefix: gear.prefix,
+    });
+  }
+
+  function renderInspectorPane() {
+    const idle = $("inspIdleState");
+    const pop = $("inspPopulated");
+    const insp = state.inspector;
+
+    if (!insp.active) {
+      idle.style.display = "flex";
+      pop.style.display = "none";
+      pop.innerHTML = "";
+      return;
     }
+    idle.style.display = "none";
+    pop.style.display = "flex";
+
+    if (insp.kind === "song") {
+      const dlcObj = state.dlcMap.get(insp.dlcName) || {
+        name: insp.dlcName,
+        eyecatch_key: insp.dlcEyecatchKey,
+      };
+      const fakeSong = Object.assign({}, insp.song || {}, {
+        dlc: insp.dlcName,
+        title: insp.song ? insp.song.title : insp.title,
+        song_id_num: insp.songIdNum,
+        media: insp.media,
+      });
+      const thumb = resolveSongThumbnail(fakeSong, dlcObj, state.previewIndex);
+      const media = resolveSongPreviewMedia(fakeSong, state.previewIndex);
+      const imgHtml = thumb.url
+        ? `<img src="${escapeHtml(thumb.url)}" alt="${escapeHtml(insp.title)}" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" />
+           <div class="song-card-fallback" style="display:none;"><div class="mono-big">${escapeHtml(dlcMonogram(insp.dlcName))}</div><div class="mono-sub">${escapeHtml(insp.dlcName)}</div></div>`
+        : `<div class="song-card-fallback"><div class="mono-big">${escapeHtml(thumb.monogram || dlcMonogram(insp.dlcName))}</div><div class="mono-sub">${escapeHtml(insp.dlcName)}</div></div>`;
+
+      const chartFiles = [];
+      const previewFiles = [];
+      const otherFiles = [];
+      insp.files.forEach((f, idx) => {
+        const g = classifySongFileGroup(f);
+        if (g === "preview") previewFiles.push({ f, idx });
+        else if (g === "chart") chartFiles.push({ f, idx });
+        else otherFiles.push({ f, idx });
+      });
+
+      const renderFileRow = ({ f, idx }) => {
+        const chkOn = insp.checkedFiles.has(idx);
+        const tag = f.tag || "FILE";
+        const tagCls =
+          tag === "MV" || tag === "JSON"
+            ? "badge-accent"
+            : f.group === "preview"
+              ? "badge-downloaded"
+              : "badge-missing";
+        return `<div class="insp-row${f.matches_filter === false ? " filtered-out" : ""}">
+          <span class="chk${chkOn ? " on" : ""}" data-insp-check="${idx}">${chkOn ? ICONS.check : ""}</span>
+          <span class="insp-name" title="${escapeHtml(f.rel_path || f.display_name)}">${escapeHtml(f.display_name || f.name)}</span>
+          <span class="badge ${tagCls}" style="height:16px;font-size:9px;">${escapeHtml(tag)}</span>
+          <span class="insp-size">${humanBytes(f.size)}</span>
+        </div>`;
+      };
+
+      let listHtml = "";
+      if (insp.loading) {
+        listHtml = '<div class="insp-empty">Loading R2 song contents...</div>';
+      } else if (insp.files.length === 0) {
+        listHtml = '<div class="insp-empty">No files found under this prefix</div>';
+      } else {
+        if (chartFiles.length > 0) {
+          listHtml += `<div class="insp-group-hdr"><span>Chart and OGG/</span><span>${chartFiles.length} items</span></div>`;
+          listHtml += chartFiles.map(renderFileRow).join("");
+        }
+        if (previewFiles.length > 0) {
+          listHtml += `<div class="insp-group-hdr"><span>Preview/</span><span>${previewFiles.length} items</span></div>`;
+          listHtml += previewFiles.map(renderFileRow).join("");
+        }
+        if (otherFiles.length > 0) {
+          listHtml += `<div class="insp-group-hdr"><span>Metadata / Root</span><span>${otherFiles.length} items</span></div>`;
+          listHtml += otherFiles.map(renderFileRow).join("");
+        }
+      }
+
+      const idChip =
+        insp.songIdNum !== null && insp.songIdNum !== undefined
+          ? `<span class="song-id-chip">[${insp.songIdNum}]</span>`
+          : "";
+
+      pop.innerHTML = `
+        <div class="insp-hero">
+          <div class="insp-eyecatch-wrap">
+            ${imgHtml}
+          </div>
+          <div class="insp-kind-row">
+            <span class="inspector-kind">${escapeHtml(insp.dlcName || "SONG")}${insp.songIdNum != null ? " · #" + insp.songIdNum : ""}</span>
+            <div style="display:flex;align-items:center;gap:8px;">
+              ${badgeHtml(insp.local ? insp.local.status : "missing")}
+              <button class="btn btn-xs" id="btnRevealLocal" ${insp.relPath ? "" : "disabled"} title="Open this folder in Windows Explorer">Open Local</button>
+            </div>
+          </div>
+          <div class="inspector-title">${escapeHtml(insp.title)}</div>
+          <div class="inspector-sub">${escapeHtml(insp.subtitle || insp.dlcName)}${insp.totalBytes ? " · " + humanBytes(insp.totalBytes) : ""}</div>
+          <div class="inspector-path">${escapeHtml(insp.prefix)}</div>
+          ${renderPreviewPlayerHtml("inspector", insp.id || insp.prefix, media.oggKey, media.webmKey, null)}
+        </div>
+        <div class="inspector-files-wrap">
+          <div class="inspector-files-bar">
+            <span>R2 Song Contents</span>
+            <div style="display:flex;align-items:center;gap:6px;">
+              ${insp.checkedFiles.size > 0 ? `<button id="btnDownloadInspFiles" class="btn btn-xs btn-primary">Download ${insp.checkedFiles.size}</button>` : ""}
+              <span>${insp.files.length} entries</span>
+            </div>
+          </div>
+          <div class="inspector-files-list" id="inspFilesList">${listHtml}</div>
+        </div>
+      `;
+    } else if (insp.kind === "dlc") {
+      const mono = dlcMonogram(insp.dlcName || insp.title);
+      const imgUrl = insp.dlcEyecatchKey ? buildAssetUrl(insp.dlcEyecatchKey) : "";
+      const imgHtml = imgUrl
+        ? `<img src="${escapeHtml(imgUrl)}" alt="${escapeHtml(insp.title)}" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" />
+           <div class="song-card-fallback" style="display:none;"><div class="mono-big">${escapeHtml(mono)}</div><div class="mono-sub">${escapeHtml(insp.title)}</div></div>`
+        : `<div class="song-card-fallback"><div class="mono-big">${escapeHtml(mono)}</div><div class="mono-sub">${escapeHtml(insp.title)}</div></div>`;
+      const dlcObj = state.dlcMap.get(insp.dlcName);
+      const foldersList = (dlcObj && dlcObj.folders) || [];
+      const foldersHtml = foldersList.length
+        ? foldersList
+            .map(
+              (f) => `<div class="insp-row">
+                <span class="insp-name">${escapeHtml(f.name)}</span>
+                <span class="insp-size">${f.songs ? "Songs" : "Folder"}</span>
+              </div>`
+            )
+            .join("")
+        : '<div class="insp-empty">No subfolders listed</div>';
+
+      pop.innerHTML = `
+        <div class="insp-hero">
+          <div class="insp-eyecatch-wrap">${imgHtml}</div>
+          <div class="insp-kind-row">
+            <span class="inspector-kind">DLC PACK</span>
+            <div style="display:flex;align-items:center;gap:8px;">
+              ${badgeHtml(insp.local ? insp.local.status : "missing")}
+              <button class="btn btn-xs" id="btnRevealLocal" ${insp.relPath ? "" : "disabled"} title="Open this folder in Windows Explorer">Open Local</button>
+            </div>
+          </div>
+          <div class="inspector-title">${escapeHtml(insp.title)}</div>
+          <div class="inspector-sub">${escapeHtml(insp.subtitle || "")}${insp.totalBytes ? " · " + humanBytes(insp.totalBytes) : ""}</div>
+          <div class="inspector-path">${escapeHtml(insp.prefix || "")}</div>
+        </div>
+        <div class="inspector-files-wrap">
+          <div class="inspector-files-bar">
+            <span>DLC Folders</span>
+            <span>${foldersList.length} items</span>
+          </div>
+          <div class="inspector-files-list" id="inspFilesList">${foldersHtml}</div>
+        </div>
+      `;
+    } else if (insp.kind === "gear") {
+      const layers = insp.previewLayers || [];
+      const layersHtml = layers.length
+        ? layers
+            .map(
+              (k) =>
+                `<img src="${escapeHtml(buildAssetUrl(k))}" alt="${escapeHtml(insp.title)}" loading="lazy" />`
+            )
+            .join("")
+        : `<div style="font-family:var(--font-mono);font-size:11px;color:var(--fg-muted);text-align:center;">${escapeHtml(insp.subtitle)}</div>`;
+
+      const modesStr =
+        insp.modes && insp.modes.length ? ` · Modes: ${insp.modes.join(" / ")}` : "";
+      const listHtml = insp.loading
+        ? '<div class="insp-empty">Loading gear manifest &amp; layers...</div>'
+        : insp.files.length === 0
+          ? '<div class="insp-empty">No files found in gear folder</div>'
+          : insp.files
+              .map((f, idx) => {
+                const chkOn = insp.checkedFiles.has(idx);
+                return `<div class="insp-row">
+                  <span class="chk${chkOn ? " on" : ""}" data-insp-check="${idx}">${chkOn ? ICONS.check : ""}</span>
+                  <span class="insp-name" title="${escapeHtml(f.rel_path || f.display_name)}">${escapeHtml(f.display_name || f.name)}</span>
+                  <span class="badge badge-accent" style="height:16px;font-size:9px;">${escapeHtml(f.tag || "FILE")}</span>
+                  <span class="insp-size">${humanBytes(f.size)}</span>
+                </div>`;
+              })
+              .join("");
+
+      pop.innerHTML = `
+        <div class="insp-hero">
+          <div class="gear-preview-stage" style="height:142px;border-radius:6px;border:1px solid var(--border);margin-bottom:10px;">
+            <div style="position:absolute;top:0;left:0;right:0;height:3px;background:${escapeHtml(insp.accentColor)};"></div>
+            <div class="gear-layer-stack" style="width:120px;height:122px;">${layersHtml}</div>
+            <span style="position:absolute;bottom:7px;right:8px;font-family:var(--font-mono);font-size:10px;color:${escapeHtml(insp.accentColor)};background:rgba(12,13,16,0.85);padding:1px 6px;border-radius:3px;border:1px solid var(--border);">accent ${escapeHtml(insp.accentColor)}</span>
+          </div>
+          <div class="insp-kind-row">
+            <span class="inspector-kind" style="color:${escapeHtml(insp.accentColor)};">${escapeHtml((insp.subtitle || "GEAR").toUpperCase())}</span>
+            <div style="display:flex;align-items:center;gap:6px;">
+              ${badgeHtml(insp.local ? insp.local.status : "missing")}
+              <button class="btn btn-xs" id="btnRevealLocal" ${insp.relPath ? "" : "disabled"}>Open Local</button>
+            </div>
+          </div>
+          <div class="inspector-title">${escapeHtml(insp.title)} (${escapeHtml(insp.id || "")})</div>
+          <div class="inspector-sub">${insp.files.length} files${insp.totalBytes ? " · " + humanBytes(insp.totalBytes) : ""}${escapeHtml(modesStr)}</div>
+          <div class="inspector-path">${escapeHtml(insp.prefix)}</div>
+        </div>
+        <div class="inspector-files-wrap">
+          <div class="inspector-files-bar">
+            <span>Gear Layers &amp; Manifest</span>
+            <div style="display:flex;align-items:center;gap:6px;">
+              ${insp.checkedFiles.size > 0 ? `<button id="btnDownloadInspFiles" class="btn btn-xs btn-primary">Download ${insp.checkedFiles.size}</button>` : ""}
+              <span>${insp.files.length} files</span>
+            </div>
+          </div>
+          <div class="inspector-files-list" id="inspFilesList">${listHtml}</div>
+        </div>
+      `;
+    }
+  }
+
+  function renderActionsFooter() {
+    const grid = $("actionsGrid");
+    if (!grid) return;
+    if (state.activeView === "gears") {
+      grid.innerHTML = `
+        <div class="actions-row-top">
+          <button id="actGearPack" class="btn btn-primary" style="height:30px;">Download Gear Pack</button>
+          <button id="actGearSyncMissing" class="btn" style="height:30px;">Sync Missing</button>
+        </div>
+        <button id="actGearCategory" class="btn btn-sm">Download Category</button>
+        <button id="actGearChecked" class="btn btn-sm">Download Checked</button>
+      `;
+    } else {
+      grid.innerHTML = `
+        <div class="actions-row-top">
+          <button id="actSongs" class="btn btn-primary" style="height:30px;" title="Download Chart and OGG folders for checked/inspected songs or DLCs (excludes MV)">Download Songs (Chart + OGG)</button>
+          <button id="actSyncMissing" class="btn" style="height:30px;" title="Download only missing/partial files">Sync Missing</button>
+        </div>
+        <button id="actSongsMv" class="btn btn-sm" title="Download entire song folders including MV">Songs + MV</button>
+        <button id="actPreview" class="btn btn-sm" title="Download Preview/ folders for selected songs">Download Preview/</button>
+        <button id="actAssets" class="btn btn-sm" title="Download Gears, Other Assets, and non-song folders for checked DLCs">Download Assets</button>
+        <button id="actDlc" class="btn btn-sm" title="Download entire DLC folders">Full DLC (All)</button>
+      `;
+    }
+    updateSelectionSummary();
   }
 
   // ---- Selection Resolution & Download Dispatch ----
@@ -849,7 +1973,16 @@
     const songIds = new Set();
     const prefixes = new Set();
 
-    if (state.checked.size > 0) {
+    if (state.activeView === "catalog" && state.catalogChecked.size > 0) {
+      for (const dlc of state.dlcs) {
+        for (const s of dlc.songs) {
+          if (state.catalogChecked.has(s.id) && !songIds.has(s.id)) {
+            songIds.add(s.id);
+            songs.push(s);
+          }
+        }
+      }
+    } else if (state.checked.size > 0) {
       for (const dlc of state.dlcs) {
         const dlcChecked = state.checked.has("dlc:" + dlc.name);
         const songsContainerChecked = state.checked.has("songs:" + dlc.name);
@@ -882,8 +2015,12 @@
           }
         }
       }
+    } else if (state.inspector.active && state.inspector.kind === "song" && state.inspector.song) {
+      songs.push(state.inspector.song);
+      dlcNames.add(state.inspector.song.dlc);
+      prefixes.add(state.inspector.song.prefix);
     } else if (state.focusedId) {
-      const row = state.visibleRows.find((r) => r.id === state.focusedId) || state.inspector.node;
+      const row = state.visibleRows.find((r) => r.id === state.focusedId);
       if (row) {
         if (row.kind === "dlc" || row.kind === "songs_container") {
           dlcNames.add(row.dlc.name);
@@ -904,23 +2041,45 @@
   }
 
   function updateSelectionSummary() {
+    const el = $("selectionSummary");
+    if (!el) return;
+    if (state.activeView === "gears") {
+      if (state.gearsChecked.size > 0) {
+        el.textContent = `${state.gearsChecked.size} gear pack(s) checked`;
+      } else if (state.inspector.active && state.inspector.kind === "gear") {
+        el.textContent = `Inspected: ${state.inspector.title}`;
+      } else {
+        el.textContent = "Nothing selected";
+      }
+      return;
+    }
+
+    if (state.activeView === "catalog" && state.catalogChecked.size > 0) {
+      el.textContent = `${state.catalogChecked.size} song(s) checked`;
+      return;
+    }
+
     const t = resolveTargets();
     if (state.checked.size === 0) {
+      if (state.inspector.active && state.inspector.kind === "song") {
+        el.textContent = `Inspected: ${state.inspector.title}`;
+        return;
+      }
       if (state.focusedId) {
         const row = state.visibleRows.find((r) => r.id === state.focusedId);
         if (row) {
-          $("selectionSummary").textContent = `Focused: ${row.label}`;
+          el.textContent = `Focused: ${row.label}`;
           return;
         }
       }
-      $("selectionSummary").textContent = "Nothing selected";
+      el.textContent = "Nothing selected";
       return;
     }
     const parts = [];
     if (t.dlcNames.length) parts.push(`${t.dlcNames.length} DLC${t.dlcNames.length === 1 ? "" : "s"}`);
     if (t.songs.length) parts.push(`${t.songs.length} song${t.songs.length === 1 ? "" : "s"}`);
     if (t.prefixes.length) parts.push(`${t.prefixes.length} folder${t.prefixes.length === 1 ? "" : "s"}`);
-    $("selectionSummary").textContent = parts.join(" · ") || "Nothing selected";
+    el.textContent = parts.join(" · ") || "Nothing selected";
   }
 
   function triggerDownload(action, overrideMissingOnly = null, overrideTarget = null) {
@@ -929,9 +2088,9 @@
       return;
     }
     const t = overrideTarget || resolveTargets();
-    if (action === "songs" || action === "songs_mv") {
+    if (action === "songs" || action === "songs_mv" || action === "preview") {
       if (t.songs.length === 0 && t.dlcNames.length === 0) {
-        showToast("Check or focus at least one song or DLC.");
+        showToast("Check or click a song name / DLC first.");
         return;
       }
     } else if (action === "assets" || action === "dlc") {
@@ -939,9 +2098,9 @@
         showToast("Check or focus at least one DLC.");
         return;
       }
-    } else if (action === "folder") {
+    } else if (action === "folder" || action === "gear") {
       if (t.prefixes.length === 0) {
-        showToast("Check or focus a folder in the tree.");
+        showToast("Check or click a gear / folder first.");
         return;
       }
     }
@@ -959,60 +2118,15 @@
     });
   }
 
-  function renderInspector(ev) {
-    state.inspector.relPath = ev.rel_path || "";
-    state.inspector.folders = ev.folders || [];
-    state.inspector.files = ev.files || [];
-    state.inspector.checkedFiles.clear();
-
-    const st = ev.local ? ev.local.status : "missing";
-    const badge = $("inspBadge");
-    badge.className = "badge badge-" + st;
-    badge.textContent = st === "downloaded" ? "ON DISK" : st.toUpperCase();
-    $("inspDetail").textContent = ev.local ? ev.local.detail : "";
-    $("btnRevealLocal").disabled = false;
-
-    const totalItems = state.inspector.folders.length + state.inspector.files.length;
-    $("inspFilesHeader").textContent = `Contents (${totalItems})`;
-    $("inspFilesTotal").textContent = ev.total_bytes ? humanBytes(ev.total_bytes) : "";
-    $("btnDownloadInspFiles").style.display = "none";
-
-    const list = $("inspFilesList");
-    if (totalItems === 0) {
-      list.innerHTML = '<div class="insp-empty">Folder is empty</div>';
-      return;
-    }
-
-    const rows = [];
-    for (const f of state.inspector.folders) {
-      rows.push(`<div class="insp-row">
-        <span>${ICONS.folder}</span>
-        <span class="insp-name folder" data-drill="${escapeHtml(f.prefix)}" title="${escapeHtml(f.prefix)}">${escapeHtml(f.name)}/</span>
-        <div>${badgeHtml(f.local ? f.local.status : "missing")}</div>
-        <div class="insp-size">&mdash;</div>
-      </div>`);
-    }
-
-    for (let i = 0; i < state.inspector.files.length; i++) {
-      const file = state.inspector.files[i];
-      const muted = file.matches_filter === false ? " filtered-out" : "";
-      rows.push(`<div class="insp-row${muted}">
-        <span class="chk" data-insp-check="${i}"></span>
-        <span class="insp-name" title="${escapeHtml(file.rel_path)}">${escapeHtml(file.display_name || file.name)}</span>
-        <div>${badgeHtml(file.local)}</div>
-        <div class="insp-size">${humanBytes(file.size)}</div>
-      </div>`);
-    }
-    list.innerHTML = rows.join("");
-  }
-
-  // ---- View 2: All-Songs Flat Catalog ----
+  // ---- View 2: Remade Songs Catalog ----
   function refreshCatalogDlcSelect() {
     const sel = $("selCatDlc");
+    if (!sel) return;
     const prev = sel.value;
-    const opts = ['<option value="">All DLCs</option>'];
+    const opts = [`<option value="">All DLCs (${state.dlcs.length})</option>`];
     for (const d of state.dlcs) {
-      opts.push(`<option value="${escapeHtml(d.name)}">${escapeHtml(d.name)}</option>`);
+      const cnt = d.songsLoaded ? ` (${d.songs.length})` : "";
+      opts.push(`<option value="${escapeHtml(d.name)}">${escapeHtml(d.name + cnt)}</option>`);
     }
     sel.innerHTML = opts.join("");
     sel.value = prev;
@@ -1056,36 +2170,573 @@
     const dlcsLoadedCount = state.dlcs.filter((d) => d.songsLoaded).length;
     $("catSummary").textContent = `${list.length} shown · ${totalLoaded} indexed (${dlcsLoadedCount}/${state.dlcs.length} DLCs)`;
 
-    const container = $("catRows");
+    const body = $("catBody");
     if (totalLoaded === 0) {
-      container.innerHTML =
-        '<div class="tree-empty"><div>No songs indexed yet</div><div class="tree-empty-sub">Click <strong>Index All DLC Songs</strong> to scan every DLC.</div></div>';
+      body.innerHTML =
+        '<div class="tree-empty"><div>No songs indexed yet</div><div class="tree-empty-sub">Click <strong>Index All DLC Songs</strong> to scan every DLC and render eyecatches.</div></div>';
       return;
     }
     if (list.length === 0) {
-      container.innerHTML =
+      body.innerHTML =
         '<div class="tree-empty"><div>No songs match current filters</div></div>';
       return;
     }
 
-    const html = new Array(list.length);
-    for (let i = 0; i < list.length; i++) {
-      const s = list[i];
-      const isChk = state.catalogChecked.has(s.id);
-      const extras = (s.subfolders || []).filter((n) => n !== s.chart_dir).join(", ") || "—";
-      html[i] = `<div class="catalog-row${isChk ? " checked" : ""}" data-cat-idx="${i}">
-        <div><span class="chk${isChk ? " on" : ""}" data-cat-chk="${i}">${isChk ? ICONS.check : ""}</span></div>
-        <div class="cat-cell-ellipsis" title="${escapeHtml(s.title)}">${escapeHtml(s.title)}</div>
-        <div class="cat-cell-ellipsis" style="color:var(--fg-secondary);">${escapeHtml(s.dlc)}</div>
-        <div>${badgeHtml(s.local ? s.local.status : "missing")}</div>
-        <div class="cat-cell-ellipsis${s.has_chart ? "" : " warn"}" style="font-size:11px;color:${s.has_chart ? "var(--fg-secondary)" : "var(--badge-err-fg)"};">${escapeHtml(s.has_chart ? s.chart_dir || "Chart and OGG" : "No chart folder")}</div>
-        <div class="cat-cell-ellipsis" style="font-size:11px;color:var(--fg-muted);">${escapeHtml(extras)}</div>
-      </div>`;
+    if (state.catalogMode === "grid") {
+      const cards = list.map((s, i) => {
+        const dlcObj = state.dlcMap.get(s.dlc);
+        const parsed = splitSongTitleArtist(s.title, s.song_id_num);
+        const thumb = resolveSongThumbnail(s, dlcObj, state.previewIndex);
+        const media = resolveSongPreviewMedia(s, state.previewIndex);
+        const isChk = state.catalogChecked.has(s.id);
+        const isInsp =
+          state.inspector.active &&
+          state.inspector.kind === "song" &&
+          state.inspector.id === s.id;
+        const isHi = state.catalogHighlightSongId && state.catalogHighlightSongId === s.id;
+        const isPlaying =
+          state.player.scope === "catalog" &&
+          state.player.songKey === s.id &&
+          state.player.playing;
+        const hasPrev = Boolean(media.oggKey || media.webmKey);
+
+        const mediaHtml = thumb.url
+          ? `<img src="${escapeHtml(thumb.url)}" alt="${escapeHtml(parsed.name)}" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" />
+             <div class="song-card-fallback" style="display:none;"><div class="mono-big">${escapeHtml(dlcMonogram(s.dlc))}</div><div class="mono-sub">${escapeHtml(s.dlc)}</div></div>`
+          : `<div class="song-card-fallback"><div class="mono-big">${escapeHtml(thumb.monogram)}</div><div class="mono-sub">${escapeHtml(s.dlc)}</div></div>`;
+
+        const idChip =
+          parsed.idNum !== null && parsed.idNum !== undefined
+            ? `<span class="song-id-chip">[${parsed.idNum}]</span>`
+            : "";
+
+        return `
+          <article class="song-card${isChk ? " checked" : ""}${isInsp ? " inspected" : ""}${isHi ? " highlighted" : ""}" data-song-card-id="${escapeHtml(s.id)}">
+            <div class="song-card-media">
+              ${mediaHtml}
+              <div class="card-top-badges">
+                <span class="chk${isChk ? " on" : ""}" data-cat-chk="${i}">${isChk ? ICONS.check : ""}</span>
+              </div>
+              <button type="button" class="card-play-btn${isPlaying ? " playing" : ""}" data-role="song-preview" data-song-id="${escapeHtml(s.id)}" data-cat-idx="${i}" ${hasPrev ? "" : "disabled"}>${isPlaying ? ICONS.pause : ICONS.play} ${isPlaying ? "Stop" : "Preview"}</button>
+            </div>
+            <div class="song-card-body">
+              <div class="song-card-title-row">
+                <button type="button" class="song-name-link${isInsp ? " active-insp" : ""}" data-role="song-name" data-cat-idx="${i}" title="Click song name to inspect contents">${escapeHtml(parsed.name || s.title)}</button>
+                <span class="song-id-num">${parsed.idNum !== null && parsed.idNum !== undefined ? "#" + parsed.idNum : ""}</span>
+              </div>
+              <div class="song-card-artist">${escapeHtml(parsed.artist || s.dlc)}</div>
+              <div class="song-card-foot">
+                <span>${escapeHtml(s.dlc)}</span>
+                ${badgeHtml(s.local ? s.local.status : "missing")}
+              </div>
+            </div>
+          </article>
+        `;
+      });
+      body.innerHTML = `<div class="catalog-grid">${cards.join("")}</div>`;
+    } else {
+      const head = `
+        <div class="catalog-table-head">
+          <div><span class="chk" id="catSelectAllChk" title="Check all visible songs"></span></div>
+          <div>Thumb</div>
+          <div>ID</div>
+          <div><button type="button" class="cat-sort-btn" data-catsort="title">Song Title</button></div>
+          <div>Artist</div>
+          <div><button type="button" class="cat-sort-btn" data-catsort="dlc">DLC</button></div>
+          <div><button type="button" class="cat-sort-btn" data-catsort="status">Local</button></div>
+          <div style="text-align:right;">Preview</div>
+        </div>
+      `;
+      const rows = list.map((s, i) => {
+        const dlcObj = state.dlcMap.get(s.dlc);
+        const parsed = splitSongTitleArtist(s.title, s.song_id_num);
+        const thumb = resolveSongThumbnail(s, dlcObj, state.previewIndex);
+        const media = resolveSongPreviewMedia(s, state.previewIndex);
+        const isChk = state.catalogChecked.has(s.id);
+        const isInsp =
+          state.inspector.active &&
+          state.inspector.kind === "song" &&
+          state.inspector.id === s.id;
+        const isHi = state.catalogHighlightSongId && state.catalogHighlightSongId === s.id;
+        const hasPrev = Boolean(media.oggKey || media.webmKey);
+        const mono = dlcMonogram(s.dlc);
+        const thumbHtml = thumb.url
+          ? `<div class="dlc-thumb"><img src="${escapeHtml(thumb.url)}" alt="${escapeHtml(parsed.name)}" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" /><div class="dlc-monogram" style="display:none;">${escapeHtml(mono)}</div></div>`
+          : `<div class="dlc-thumb"><div class="dlc-monogram">${escapeHtml(mono)}</div></div>`;
+        return `
+          <div class="catalog-compact-row${isChk ? " checked" : ""}${isInsp ? " inspected" : ""}${isHi ? " highlighted" : ""}" data-song-card-id="${escapeHtml(s.id)}">
+            <div><span class="chk${isChk ? " on" : ""}" data-cat-chk="${i}">${isChk ? ICONS.check : ""}</span></div>
+            <div>${thumbHtml}</div>
+            <div class="song-id-chip" style="text-align:center;">${parsed.idNum !== null && parsed.idNum !== undefined ? `[${parsed.idNum}]` : "—"}</div>
+            <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+              <button type="button" class="song-name-link${isInsp ? " active-insp" : ""}" data-role="song-name" data-cat-idx="${i}">${escapeHtml(parsed.name || s.title)}</button>
+            </div>
+            <div style="color:var(--fg-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(parsed.artist || "—")}</div>
+            <div style="color:var(--fg-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(s.dlc)}</div>
+            <div>${badgeHtml(s.local ? s.local.status : "missing")}</div>
+            <div style="text-align:right;"><button type="button" class="btn btn-xs" data-role="song-preview" data-song-id="${escapeHtml(s.id)}" data-cat-idx="${i}" ${hasPrev ? "" : "disabled"}>${ICONS.play} Play</button></div>
+          </div>
+        `;
+      });
+      body.innerHTML = head + rows.join("");
     }
-    container.innerHTML = html.join("");
   }
 
-  // ---- View 3: Local Library Audit ----
+  function executeCatalogJump(target) {
+    if (!target) return;
+    state.pendingCatalogJump = null;
+    let found = null;
+    for (const dlc of state.dlcs) {
+      for (const s of dlc.songs) {
+        if (
+          (target.matchedSongId && s.id === target.matchedSongId) ||
+          (target.songId !== null &&
+            target.songId !== undefined &&
+            s.song_id_num === target.songId)
+        ) {
+          found = s;
+          break;
+        }
+      }
+      if (found) break;
+    }
+
+    if (found) {
+      state.catalogDlcFilter = found.dlc;
+      $("selCatDlc").value = found.dlc;
+      state.catalogHighlightSongId = found.id;
+      state.statusFilter = "all";
+      document.querySelectorAll(".filter-pill").forEach((b) => {
+        b.classList.toggle("active", b.dataset.filter === "all");
+      });
+      if (state.filterText) {
+        state.filterText = "";
+        $("searchInput").value = "";
+        $("searchClear").classList.remove("visible");
+      }
+      switchView("catalog");
+      setTimeout(() => {
+        const card = document.querySelector(`[data-song-card-id="${CSS.escape(found.id)}"]`);
+        if (card) card.scrollIntoView({ block: "center", behavior: "smooth" });
+      }, 40);
+      showToast(`Located "${found.title}" in Songs Catalog`);
+    } else {
+      showToast("Song not found in indexed R2 catalog.");
+    }
+  }
+
+  // ---- View 3: Read-Only Sheet Viewer ----
+  function refreshSheetDlcOptions(tab) {
+    const sel = $("sheetDlcFilter");
+    if (!sel || !tab) return;
+    const prev = sel.value;
+    const set = new Set();
+    for (const r of tab.rows || []) {
+      if (r.dlc) set.add(r.dlc);
+    }
+    const opts = ['<option value="">All DLCs</option>'];
+    Array.from(set)
+      .sort((a, b) => a.localeCompare(b))
+      .forEach((d) => {
+        opts.push(`<option value="${escapeHtml(d)}">${escapeHtml(d)}</option>`);
+      });
+    sel.innerHTML = opts.join("");
+    sel.value = prev;
+  }
+
+  function renderSheet() {
+    const empty = $("sheetEmpty");
+    const table = $("sheetTable");
+    const tabsEl = $("sheetTabs");
+    const wb = state.sheetWorkbook;
+
+    if (state.sheetLoading && !wb) {
+      empty.style.display = "block";
+      table.style.display = "none";
+      empty.innerHTML =
+        '<div>Loading djmax_songs_with_code.xlsx...</div><div class="tree-empty-sub">Parsing workbook read-only from R2 cache.</div>';
+      return;
+    }
+    if (state.sheetError && !wb) {
+      empty.style.display = "block";
+      table.style.display = "none";
+      empty.innerHTML = `<div>Could not load Sheet</div><div class="tree-empty-sub">${escapeHtml(state.sheetError)}</div>`;
+      return;
+    }
+    if (!wb || !wb.sheets || wb.sheets.length === 0) {
+      empty.style.display = "block";
+      table.style.display = "none";
+      return;
+    }
+
+    const songsTab = wb.sheets.find((s) => s.name === "Songs") || wb.sheets[0];
+    const totalSongs = (songsTab.rows || []).length;
+    const matchedCount = (songsTab.rows || []).filter((r) =>
+      isSheetRowInR2(r, state.previewIndex)
+    ).length;
+    $("navBadgeSheet").textContent = String(totalSongs);
+    $("sheetSummary").textContent = `${matchedCount} matched in R2 · ${totalSongs - matchedCount} not in R2 stash`;
+
+    tabsEl.innerHTML = wb.sheets
+      .map(
+        (t) =>
+          `<button type="button" class="sheet-tab${t.name === state.activeSheetTab ? " active" : ""}" data-sheet-tab="${escapeHtml(t.name)}">${escapeHtml(t.name)} <span style="color:var(--fg-muted)">${(t.rows || []).length}</span></button>`
+      )
+      .join("");
+
+    const activeTab =
+      wb.sheets.find((s) => s.name === state.activeSheetTab) || wb.sheets[0];
+    refreshSheetDlcOptions(activeTab);
+
+    const hasSongSchema = (activeTab.headers || []).some(
+      (h) => String(h || "").trim().toLowerCase() === "song id"
+    );
+
+    empty.style.display = "none";
+    table.style.display = "table";
+
+    const head = $("sheetTableHead");
+    const body = $("sheetTableBody");
+
+    if (!hasSongSchema) {
+      const headers = activeTab.headers || [];
+      const rows = filterSheetRows(
+        activeTab.rows || [],
+        { needle: state.filterText, dlcFilter: "", r2Filter: "all" },
+        state.previewIndex
+      );
+      head.innerHTML = `<tr>${headers.map((h) => `<th>${escapeHtml(h)}</th>`).join("")}</tr>`;
+      body.innerHTML = rows
+        .map(
+          (r) =>
+            `<tr>${headers.map((_, idx) => `<td title="${escapeHtml((r.cells || [])[idx] || "")}">${escapeHtml((r.cells || [])[idx] || "")}</td>`).join("")}</tr>`
+        )
+        .join("");
+      return;
+    }
+
+    const filtered = filterSheetRows(
+      activeTab.rows || [],
+      {
+        needle: state.filterText,
+        dlcFilter: state.sheetDlcFilter,
+        r2Filter: state.sheetR2Filter,
+      },
+      state.previewIndex
+    );
+    const sorted = sortSheetRows(
+      filtered,
+      state.sheetSortKey,
+      state.sheetSortAsc,
+      state.previewIndex
+    );
+
+    const sortArrow = (k) =>
+      state.sheetSortKey === k ? (state.sheetSortAsc ? " ▲" : " ▼") : "";
+
+    head.innerHTML = `
+      <tr>
+        <th class="sortable" style="width:56px;" data-sheetsort="id">ID${sortArrow("id")}</th>
+        <th class="sortable" style="width:120px;" data-sheetsort="code">Code${sortArrow("code")}</th>
+        <th class="sortable" style="width:260px;" data-sheetsort="title">Song Name (EN / KR)${sortArrow("title")}</th>
+        <th class="sortable" style="width:130px;" data-sheetsort="dlc">DLC${sortArrow("dlc")}</th>
+        <th class="sortable" style="width:136px;" data-sheetsort="artist">Artist${sortArrow("artist")}</th>
+        <th style="width:214px;">Stars (4B / 5B / 6B / 8B)</th>
+        <th class="sortable" style="width:126px;" data-sheetsort="r2">R2 Status${sortArrow("r2")}</th>
+        <th style="width:216px;text-align:right;">Actions</th>
+      </tr>
+    `;
+
+    body.innerHTML = sorted
+      .map((r) => {
+        const inR2 = isSheetRowInR2(r, state.previewIndex);
+        const mx = extractSheetDifficultyMatrix(activeTab.headers, r.cells);
+        const hasStars =
+          mx.b4.stars !== null || mx.b5.stars !== null || mx.b6.stars !== null || mx.b8.stars !== null;
+        const starsHtml = hasStars
+          ? `<div class="star-strip">
+              <span class="star-pill">4B <b>${escapeHtml(mx.b4.stars ?? "—")}</b></span>
+              <span class="star-pill">5B <b>${escapeHtml(mx.b5.stars ?? "—")}</b></span>
+              <span class="star-pill">6B <b>${escapeHtml(mx.b6.stars ?? "—")}</b></span>
+              <span class="star-pill">8B <b>${escapeHtml(mx.b8.stars ?? "—")}</b></span>
+            </div>`
+          : `<span style="color:var(--fg-muted);font-family:var(--font-mono);font-size:11px;">No stars</span>`;
+
+        const titleMain = r.title_en || r.title_kr || "(Untitled)";
+        const showKr = r.title_kr && r.title_kr !== titleMain;
+        const r2Badge = inR2
+          ? '<span class="badge badge-downloaded">IN STASH</span>'
+          : '<span class="badge badge-notr2">NOT IN R2 STASH</span>';
+
+        return `
+          <tr class="${inR2 ? "" : "row-not-in-r2"}" data-sheet-row="${r.row_index}">
+            <td style="font-family:var(--font-mono);color:var(--fg-secondary);">${r.song_id ?? "—"}</td>
+            <td style="font-family:var(--font-mono);color:var(--fg-muted);">${escapeHtml(r.song_code || "—")}</td>
+            <td title="${escapeHtml(titleMain)}">
+              <div style="font-weight:500;color:var(--fg-primary);overflow:hidden;text-overflow:ellipsis;">${escapeHtml(titleMain)}</div>
+              ${showKr ? `<div style="font-size:10.5px;color:var(--fg-muted);overflow:hidden;text-overflow:ellipsis;">${escapeHtml(r.title_kr)}</div>` : ""}
+            </td>
+            <td style="color:var(--fg-secondary);" title="${escapeHtml(r.dlc)}">${escapeHtml(r.dlc || "—")}</td>
+            <td style="color:var(--fg-secondary);" title="${escapeHtml(r.artist)}">${escapeHtml(r.artist || "—")}</td>
+            <td>${starsHtml}</td>
+            <td>${r2Badge}</td>
+            <td style="text-align:right;">
+              <div style="display:inline-flex;gap:6px;">
+                <button type="button" class="btn btn-xs" ${inR2 ? "" : "disabled"} data-jump-catalog="${r.row_index}">View in Songs</button>
+                <button type="button" class="btn btn-xs btn-accent" data-open-modal="${r.row_index}">Inspect / Download</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      })
+      .join("");
+  }
+
+  function findSheetRowByIndex(rowIndex) {
+    const wb = state.sheetWorkbook;
+    if (!wb || !wb.sheets) return { tab: null, row: null };
+    const tab = wb.sheets.find((s) => s.name === state.activeSheetTab) || wb.sheets[0];
+    const row = (tab.rows || []).find((r) => r.row_index === rowIndex) || null;
+    return { tab, row };
+  }
+
+  function openSheetModalForRow(rowIndex) {
+    const { tab, row } = findSheetRowByIndex(rowIndex);
+    if (!row) return;
+    stopActivePlayer(false);
+    state.modal.open = true;
+    state.modal.loading = true;
+    state.modal.row = row;
+    state.modal.headers = tab ? tab.headers : [];
+    state.modal.popupData = null;
+    renderModal();
+
+    post({
+      cmd: "inspect_song_popup",
+      sheet_name: tab ? tab.name : "",
+      row_index: row.row_index,
+      song_id: row.song_id,
+      song_code: row.song_code || "",
+      title_en: row.title_en || "",
+      title_kr: row.title_kr || "",
+      dlc: row.dlc || "",
+      artist: row.artist || "",
+      matched_prefix: row.matched_prefix || "",
+      matched_dlc: row.matched_dlc || "",
+      matched_song_id: row.matched_song_id || "",
+    });
+  }
+
+  function renderModal() {
+    const backdrop = $("sheetModal");
+    if (!state.modal.open || !state.modal.row) {
+      backdrop.classList.remove("open");
+      return;
+    }
+    backdrop.classList.add("open");
+
+    const row = state.modal.row;
+    const data = state.modal.popupData;
+    const inR2 = data ? Boolean(data.in_stash) : isSheetRowInR2(row, state.previewIndex);
+    const title = row.title_en || row.title_kr || "(Untitled)";
+
+    $("modalSongId").textContent = row.song_id !== null && row.song_id !== undefined ? `[${row.song_id}]` : "[—]";
+    $("modalTitle").textContent = title;
+    $("modalMeta").textContent = `${row.artist || "—"} · ${row.dlc || "—"} · Code: ${row.song_code || "—"}`;
+
+    const badge = $("modalR2Badge");
+    if (state.modal.loading) {
+      badge.className = "badge badge-missing";
+      badge.textContent = "CHECKING R2...";
+    } else if (inR2) {
+      badge.className = "badge badge-downloaded";
+      badge.textContent = "IN R2 STASH";
+    } else {
+      badge.className = "badge badge-notr2";
+      badge.textContent = "NOT IN R2 STASH";
+    }
+
+    $("modalBtnViewSongs").disabled = !inR2;
+    $("modalDlPreview").disabled = !inR2 || state.modal.loading;
+    $("modalDlMv").disabled = !inR2 || state.modal.loading;
+    $("modalDlChart").disabled = !inR2 || state.modal.loading;
+
+    $("modalFooterPath").textContent =
+      data && data.matched_prefix
+        ? data.matched_prefix
+        : row.matched_prefix
+          ? row.matched_prefix
+          : inR2
+            ? "Matching R2 folder..."
+            : "Spreadsheet entry only — not in R2 stash";
+
+    const fakeSong = {
+      dlc: (data && data.matched_dlc) || row.matched_dlc || row.dlc,
+      title,
+      song_id_num: row.song_id,
+      media: data && data.media ? data.media : null,
+    };
+    const dlcObj = state.dlcMap.get(fakeSong.dlc) || {
+      name: fakeSong.dlc,
+      eyecatch_key: data ? data.dlc_eyecatch_key : null,
+    };
+    const thumb = resolveSongThumbnail(fakeSong, dlcObj, state.previewIndex);
+    const media = resolveSongPreviewMedia(fakeSong, state.previewIndex);
+    const imgHtml = thumb.url
+      ? `<img src="${escapeHtml(thumb.url)}" alt="${escapeHtml(title)}" style="width:100%;height:100%;object-fit:cover;display:block;" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" />
+         <div class="song-card-fallback" style="display:none;"><div class="mono-big">${escapeHtml(dlcMonogram(fakeSong.dlc))}</div><div class="mono-sub">${escapeHtml(fakeSong.dlc)}</div></div>`
+      : `<div class="song-card-fallback"><div class="mono-big">${escapeHtml(thumb.monogram || dlcMonogram(fakeSong.dlc))}</div><div class="mono-sub">${escapeHtml(fakeSong.dlc || "Unmatched")}</div></div>`;
+
+    const mx = extractSheetDifficultyMatrix(state.modal.headers, row.cells);
+    const fmtCell = (v, cls) =>
+      v !== null ? `<span class="diff-chip ${cls}">${escapeHtml(v)}</span>` : '<span style="color:var(--fg-muted);">—</span>';
+
+    const matrixHtml = `
+      <table class="diff-matrix">
+        <thead><tr><th>Mode</th><th>Stars</th><th>NM</th><th>HD</th><th>MX</th><th>SC</th></tr></thead>
+        <tbody>
+          <tr><td><b>4B</b></td><td>${escapeHtml(mx.b4.stars ?? "—")}★</td><td>${fmtCell(mx.b4.nm, "nm")}</td><td>${fmtCell(mx.b4.hd, "hd")}</td><td>${fmtCell(mx.b4.mx, "mx")}</td><td>${fmtCell(mx.b4.sc, "sc")}</td></tr>
+          <tr><td><b>5B</b></td><td>${escapeHtml(mx.b5.stars ?? "—")}★</td><td>${fmtCell(mx.b5.nm, "nm")}</td><td>${fmtCell(mx.b5.hd, "hd")}</td><td>${fmtCell(mx.b5.mx, "mx")}</td><td>${fmtCell(mx.b5.sc, "sc")}</td></tr>
+          <tr><td><b>6B</b></td><td>${escapeHtml(mx.b6.stars ?? "—")}★</td><td>${fmtCell(mx.b6.nm, "nm")}</td><td>${fmtCell(mx.b6.hd, "hd")}</td><td>${fmtCell(mx.b6.mx, "mx")}</td><td>${fmtCell(mx.b6.sc, "sc")}</td></tr>
+          <tr><td><b>8B</b></td><td>${escapeHtml(mx.b8.stars ?? "—")}★</td><td>${fmtCell(mx.b8.nm, "nm")}</td><td>${fmtCell(mx.b8.hd, "hd")}</td><td>${fmtCell(mx.b8.mx, "mx")}</td><td>${fmtCell(mx.b8.sc, "sc")}</td></tr>
+        </tbody>
+      </table>
+    `;
+
+    let r2Panel = "";
+    if (state.modal.loading) {
+      r2Panel = '<div class="panel-card" style="padding:14px;color:var(--fg-secondary);">Inspecting R2 bucket contents...</div>';
+    } else if (!inR2) {
+      r2Panel = '<div class="panel-card" style="padding:14px;color:var(--badge-err-fg);">Not in R2 stash. Only spreadsheet metadata is available; download actions are disabled.</div>';
+    } else {
+      const cf = (data && data.chart_files) || [];
+      const pf = (data && data.preview_files) || [];
+      r2Panel = `
+        <div style="border:1px solid var(--border);border-radius:6px;overflow:hidden;background:var(--bg-panel);max-height:240px;overflow-y:auto;">
+          <div class="insp-group-hdr"><span>Chart and OGG/</span><span>${cf.length} entries</span></div>
+          ${cf.length ? cf.map((f) => `<div class="insp-row"><span></span><span class="insp-name">${escapeHtml(f.display_name || f.name)}</span><span class="badge ${f.tag === "MV" ? "badge-accent" : "badge-missing"}" style="height:16px;font-size:9px;">${escapeHtml(f.tag || "FILE")}</span><span class="insp-size">${humanBytes(f.size)}</span></div>`).join("") : '<div class="insp-empty">No chart files listed</div>'}
+          <div class="insp-group-hdr"><span>Preview/</span><span>${pf.length} entries</span></div>
+          ${pf.length ? pf.map((f) => `<div class="insp-row"><span></span><span class="insp-name">${escapeHtml(f.display_name || f.name)}</span><span class="badge badge-downloaded" style="height:16px;font-size:9px;">${escapeHtml(f.tag || "FILE")}</span><span class="insp-size">${humanBytes(f.size)}</span></div>`).join("") : '<div class="insp-empty">No preview files listed</div>'}
+        </div>
+      `;
+    }
+
+    const localBadge = data && data.local ? badgeHtml(data.local.status) : badgeHtml("missing");
+    $("modalBody").innerHTML = `
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <div class="insp-eyecatch-wrap" style="margin-bottom:0;">
+          ${imgHtml}
+          <div class="insp-eyecatch-overlay"><span class="badge badge-accent">${escapeHtml(thumb.source)}</span>${localBadge}</div>
+        </div>
+        ${renderPreviewPlayerHtml("modal", String(row.song_id ?? row.row_index), media.oggKey, media.webmKey, state.modal.mediaMode)}
+      </div>
+      <div style="display:flex;flex-direction:column;gap:12px;min-width:0;">
+        <div>
+          <div style="font-size:10.5px;font-weight:600;color:var(--fg-muted);text-transform:uppercase;letter-spacing:0.05em;margin-bottom:6px;">Full Difficulty Matrix (4B / 5B / 6B / 8B)</div>
+          ${matrixHtml}
+        </div>
+        <div>
+          <div style="font-size:10.5px;font-weight:600;color:var(--fg-muted);text-transform:uppercase;letter-spacing:0.05em;margin-bottom:6px;">R2 Bucket Contents</div>
+          ${r2Panel}
+        </div>
+      </div>
+    `;
+  }
+
+  // ---- View 4: Gears & Assets ----
+  function renderGears() {
+    const entries = state.gearsEntries || [];
+    const tabsBar = $("gearsTabsBar");
+    const grid = $("gearsGrid");
+    const cats = [
+      "all",
+      "RespectV Gears",
+      "Notes",
+      "Technika Skins",
+      "Technika Themes",
+      "DLC In-Game Gears",
+    ];
+    tabsBar.innerHTML = cats
+      .map((c) => {
+        const cnt =
+          c === "all" ? entries.length : entries.filter((e) => e.category === c).length;
+        const label = c === "all" ? `All (${cnt})` : `${c} (${cnt})`;
+        return `<button type="button" class="gear-tab${state.gearsCategory === c ? " active" : ""}" data-gcat="${escapeHtml(c)}">${escapeHtml(label)}</button>`;
+      })
+      .join("");
+
+    $("navBadgeGears").textContent = entries.length > 0 ? String(entries.length) : "";
+    const totalFiles = entries.reduce((acc, e) => acc + (e.file_count || 0), 0);
+    $("gearsSummary").textContent =
+      entries.length > 0
+        ? `Assets/LocalAssets/ · ${entries.length} packs · ${totalFiles} files`
+        : "Assets/LocalAssets/";
+
+    if (state.gearsLoading && entries.length === 0) {
+      grid.innerHTML = '<div class="tree-empty"><div>Loading Gears &amp; Assets...</div></div>';
+      return;
+    }
+
+    const needle = state.filterText.trim().toLowerCase();
+    const filtered = entries.filter((g) => {
+      if (state.gearsCategory !== "all" && g.category !== state.gearsCategory) return false;
+      const st = g.local_status ? g.local_status.status : "missing";
+      if (!matchesStatus(st)) return false;
+      if (
+        needle &&
+        !g.display_name.toLowerCase().includes(needle) &&
+        !g.id.toLowerCase().includes(needle) &&
+        !g.category.toLowerCase().includes(needle)
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    if (filtered.length === 0) {
+      grid.innerHTML =
+        '<div class="tree-empty"><div>No gears or assets match current filter</div></div>';
+      return;
+    }
+
+    grid.innerHTML = filtered
+      .map((g) => {
+        const isChk = state.gearsChecked.has(g.prefix);
+        const isInsp =
+          state.inspector.active &&
+          state.inspector.kind === "gear" &&
+          state.inspector.prefix === g.prefix;
+        const st = g.local_status ? g.local_status.status : "missing";
+        const thumbUrl = g.thumbnail_key ? buildAssetUrl(g.thumbnail_key) : "";
+        const previewHtml = thumbUrl
+          ? `<img src="${escapeHtml(thumbUrl)}" alt="${escapeHtml(g.display_name)}" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='block';" />
+             <div style="display:none;font-family:var(--font-mono);font-size:11px;color:var(--fg-muted);text-align:center;">${escapeHtml(g.category)}</div>`
+          : `<div style="font-family:var(--font-mono);font-size:11px;color:var(--fg-muted);text-align:center;">${escapeHtml(g.category)}<br/><span style="color:${escapeHtml(g.accent_color || "#7aa8e8")};">${g.file_count || "DLC"} assets</span></div>`;
+        return `
+          <article class="gear-card${isChk ? " checked" : ""}${isInsp ? " inspected" : ""}" data-role="gear-card" data-gear-prefix="${escapeHtml(g.prefix)}" data-gear-id="${escapeHtml(g.id)}">
+            <div class="gear-accent-bar" style="background:${escapeHtml(g.accent_color || "#7aa8e8")};"></div>
+            <div class="gear-preview-stage">
+              <div style="position:absolute;top:7px;left:7px;z-index:2;"><span class="chk${isChk ? " on" : ""}" data-role="gear-check" data-gear-prefix="${escapeHtml(g.prefix)}">${isChk ? ICONS.check : ""}</span></div>
+              <div style="position:absolute;top:7px;right:7px;z-index:2;">${badgeHtml(st)}</div>
+              <div class="gear-layer-stack">${previewHtml}</div>
+            </div>
+            <div class="gear-card-body">
+              <div class="gear-title">
+                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(g.display_name)}</span>
+                <span class="gear-swatch" style="background:${escapeHtml(g.accent_color || "#7aa8e8")};" title="${escapeHtml(g.accent_color || "")}"></span>
+              </div>
+              <div class="gear-meta">
+                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(g.id)}</span>
+                <span>${g.file_count ? g.file_count + " files" : escapeHtml(g.category)}</span>
+              </div>
+            </div>
+          </article>
+        `;
+      })
+      .join("");
+  }
+
+  // ---- View 5: Local Library Audit ----
   function renderLocalAudit(report) {
     state.auditReport = report;
     if (!report) return;
@@ -1105,7 +2756,6 @@
     $("statIssuesFoot").textContent = `${pCount} .part · ${iCount} chart warning${iCount === 1 ? "" : "s"}`;
     $("navBadgeIssues").textContent = totalIssues > 0 ? String(totalIssues) : "";
 
-    // DLC breakdown
     const dlcList = $("auditDlcList");
     $("auditDlcCount").textContent = `${totalDlcs} DLCs`;
     if (!totalDlcs) {
@@ -1128,7 +2778,6 @@
         .join("");
     }
 
-    // .part files
     const partList = $("auditPartList");
     $("btnCleanAllParts").disabled = pCount === 0;
     if (pCount === 0) {
@@ -1145,7 +2794,6 @@
         .join("");
     }
 
-    // Chart warnings
     const issueList = $("auditIssueList");
     $("auditIssueCount").textContent = String(iCount);
     if (iCount === 0) {
@@ -1162,7 +2810,7 @@
     }
   }
 
-  // ---- View 4: Transfer Queue & Mini-Bar ----
+  // ---- View 6: Transfer Queue & Mini-Bar ----
   function renderQueueState(qs) {
     state.queueState = qs;
     const queued = qs.queued || [];
@@ -1226,6 +2874,8 @@
   window.__onStashEvent = function (ev) {
     if (!ev || !ev.type) return;
 
+    applyIncomingEventToState(state, ev);
+
     switch (ev.type) {
       case "init": {
         state.signedInEmail = ev.signed_in_email || "";
@@ -1237,11 +2887,22 @@
         if (ev.config && ev.config.source_path) {
           appendLog("dim", `Config loaded from ${ev.config.source_path}`);
         }
+        renderActionsFooter();
+        renderInspectorPane();
         break;
       }
 
       case "config_updated": {
         if (ev.config) applyConfigToUi(ev.config);
+        break;
+      }
+
+      case "cache_stats": {
+        const el = $("cacheStatsText");
+        if (el) {
+          const totalBytes = (ev.asset_bytes || 0) + (ev.sheet_bytes || 0);
+          el.textContent = `${ev.asset_files || 0} cached files · ${humanBytes(totalBytes)} (${ev.cache_dir || ""})`;
+        }
         break;
       }
 
@@ -1301,79 +2962,52 @@
       }
 
       case "scan_reset": {
-        state.dlcs = [];
-        state.dlcMap.clear();
-        state.folderChildren.clear();
-        state.sizes.clear();
-        state.sizesBytes.clear();
-        state.checked.clear();
-        state.catalogChecked.clear();
-        state.focusedId = "";
-        state.connected = false;
         renderTree();
         renderCatalog();
+        renderSheet();
+        renderGears();
+        renderInspectorPane();
         updateBreadcrumbs(null);
         updateSelectionSummary();
         break;
       }
 
+      case "assets_meta_loaded": {
+        renderTree();
+        if (state.activeView === "catalog") renderCatalog();
+        break;
+      }
+
       case "dlc_added": {
-        state.connected = true;
-        const d = ev.dlc;
-        if (!state.dlcMap.has(d.name)) {
-          const model = {
-            id: "dlc:" + d.name,
-            name: d.name,
-            prefix: d.prefix,
-            local: d.local,
-            open: false,
-            songsOpen: false,
-            songsLoaded: false,
-            songsLoading: false,
-            songs: [],
-            folders: d.folders || [],
-          };
-          state.dlcs.push(model);
-          state.dlcMap.set(d.name, model);
-        }
         renderTree();
         break;
       }
 
       case "scan_done": {
-        state.connected = true;
-        if (ev.signed_in_email) {
-          state.signedInEmail = ev.signed_in_email;
-          syncAuthUi();
-        }
+        syncAuthUi();
         refreshCatalogDlcSelect();
-        if (state.dlcs.length > 0 && !state.focusedId) {
-          renderTree();
-          if (state.visibleRows.length > 0) {
-            const firstDlc = state.dlcMap.get(state.visibleRows[0].dlc.name);
-            if (firstDlc) firstDlc.open = true;
-            renderTree();
-            focusRow(state.visibleRows[0], true);
-          }
-        } else {
-          renderTree();
+        renderTree();
+        renderInspectorPane();
+        if (state.activeView === "sheet" && !state.sheetWorkbook && !state.sheetLoading) {
+          state.sheetLoading = true;
+          post({ cmd: "load_sheet", force: false });
+        } else if (state.activeView === "gears" && state.gearsEntries.length === 0 && !state.gearsLoading) {
+          state.gearsLoading = true;
+          post({ cmd: "load_gears_assets", force: false });
         }
         break;
       }
 
       case "songs_loaded": {
-        const dlc = state.dlcMap.get(ev.dlc_name);
-        if (dlc) {
-          dlc.songsLoading = false;
-          dlc.songsLoaded = true;
-          dlc.songs = ev.songs || [];
-          if (ev.dlc_local) dlc.local = ev.dlc_local;
-          if (state.checked.has("dlc:" + dlc.name) || state.checked.has("songs:" + dlc.name)) {
-            for (const s of dlc.songs) state.checked.add("song:" + s.id);
+        renderTree();
+        refreshCatalogDlcSelect();
+        if (state.activeView === "catalog") renderCatalog();
+        updateSelectionSummary();
+        if (state.pendingCatalogJump) {
+          const t = state.pendingCatalogJump;
+          if (t.matchedDlc && t.matchedDlc === ev.dlc_name) {
+            executeCatalogJump(t);
           }
-          renderTree();
-          if (state.activeView === "catalog") renderCatalog();
-          updateSelectionSummary();
         }
         break;
       }
@@ -1382,7 +3016,7 @@
         state.catalogLoading = true;
         $("btnLoadAllSongs").disabled = true;
         $("btnLoadAllSongs").textContent = `Indexing ${ev.loaded}/${ev.total}...`;
-        renderCatalog();
+        if (state.activeView === "catalog") renderCatalog();
         break;
       }
 
@@ -1390,7 +3024,27 @@
         state.catalogLoading = false;
         $("btnLoadAllSongs").disabled = false;
         $("btnLoadAllSongs").textContent = "Index All DLC Songs";
+        refreshCatalogDlcSelect();
         renderCatalog();
+        if (state.pendingCatalogJump) {
+          executeCatalogJump(state.pendingCatalogJump);
+        }
+        break;
+      }
+
+      case "sheet_loaded":
+      case "sheet_error": {
+        renderSheet();
+        break;
+      }
+
+      case "song_popup_loaded": {
+        renderModal();
+        break;
+      }
+
+      case "gears_assets_loaded": {
+        renderGears();
         break;
       }
 
@@ -1414,7 +3068,8 @@
       }
 
       case "inspector_loaded": {
-        renderInspector(ev);
+        renderInspectorPane();
+        updateSelectionSummary();
         break;
       }
 
@@ -1426,27 +3081,27 @@
       }
 
       case "local_status_refreshed": {
-        const dlcStatuses = ev.dlcs || {};
-        const folderStatuses = ev.folders || {};
-        const songStatuses = ev.songs || {};
-        for (const dlc of state.dlcs) {
-          if (dlcStatuses[dlc.name]) dlc.local = dlcStatuses[dlc.name];
-          for (const f of dlc.folders) {
-            if (folderStatuses[f.prefix]) f.local = folderStatuses[f.prefix];
-          }
-          for (const s of dlc.songs) {
-            if (songStatuses[s.id]) s.local = songStatuses[s.id];
-          }
-        }
         renderTree();
         if (state.activeView === "catalog") renderCatalog();
-        if (state.inspector.node) {
+        if (state.activeView === "gears") {
+          post({ cmd: "load_gears_assets", force: true });
+        }
+        if (state.inspector.active && state.inspector.kind === "song" && state.inspector.song) {
           post({
             cmd: "inspect_node",
-            kind: state.inspector.node.kind,
-            dlc_name: state.inspector.node.dlc ? state.inspector.node.dlc.name : "",
-            prefix: state.inspector.node.prefix,
-            song_title: state.inspector.node.song ? state.inspector.node.song.title : "",
+            kind: "song",
+            dlc_name: state.inspector.song.dlc,
+            prefix: state.inspector.song.prefix,
+            song_title: state.inspector.song.title,
+          });
+        } else if (state.inspector.active && state.inspector.kind === "gear" && state.inspector.gear) {
+          post({
+            cmd: "inspect_gear",
+            gear_id: state.inspector.gear.id,
+            category: state.inspector.gear.category,
+            display_name: state.inspector.gear.display_name,
+            accent_color: state.inspector.gear.accent_color,
+            prefix: state.inspector.gear.prefix,
           });
         }
         break;
@@ -1477,11 +3132,12 @@
 
       case "xfer_progress": {
         const st = ev.stats;
-        const pct = st.bytes_total > 0
-          ? Math.min(100, (100 * st.bytes_done) / st.bytes_total)
-          : st.files_total > 0
-            ? Math.min(100, (100 * (st.files_done + st.files_skipped)) / st.files_total)
-            : 0;
+        const pct =
+          st.bytes_total > 0
+            ? Math.min(100, (100 * st.bytes_done) / st.bytes_total)
+            : st.files_total > 0
+              ? Math.min(100, (100 * (st.files_done + st.files_skipped)) / st.files_total)
+              : 0;
         for (const b of [$("xferBar"), $("miniBar")]) {
           b.className = "progress-fill";
           b.style.width = pct.toFixed(1) + "%";
@@ -1530,6 +3186,9 @@
 
   // ---- DOM Wiring ----
   document.addEventListener("DOMContentLoaded", () => {
+    syncRightPaneVisibility();
+    renderInspectorPane();
+
     // Sidebar Navigation
     $("btnToggleRail").addEventListener("click", () => {
       $("navRail").classList.toggle("collapsed");
@@ -1575,6 +3234,8 @@
       $("searchClear").classList.toggle("visible", state.filterText.length > 0);
       renderTree();
       if (state.activeView === "catalog") renderCatalog();
+      if (state.activeView === "sheet") renderSheet();
+      if (state.activeView === "gears") renderGears();
     });
 
     $("searchClear").addEventListener("click", () => {
@@ -1583,6 +3244,8 @@
       $("searchClear").classList.remove("visible");
       renderTree();
       if (state.activeView === "catalog") renderCatalog();
+      if (state.activeView === "sheet") renderSheet();
+      if (state.activeView === "gears") renderGears();
       $("searchInput").focus();
     });
 
@@ -1593,6 +3256,7 @@
         state.statusFilter = btn.dataset.filter;
         renderTree();
         if (state.activeView === "catalog") renderCatalog();
+        if (state.activeView === "gears") renderGears();
       });
     });
 
@@ -1628,7 +3292,7 @@
       renderTree();
     });
 
-    // Tree Actions
+    // Tree Actions (Strict Click-Only Inspector)
     $("btnSelectVisible").addEventListener("click", () => {
       for (const r of state.visibleRows) {
         if (r.kind === "dlc" || r.kind === "song" || r.kind === "folder") {
@@ -1659,6 +3323,7 @@
       if (!rowEl) return;
       const row = state.visibleRows[parseInt(rowEl.dataset.idx, 10)];
       if (!row) return;
+
       if (e.target.closest('[data-action="check"]')) {
         toggleRowCheck(row);
         return;
@@ -1667,18 +3332,42 @@
         toggleExpandRow(row);
         return;
       }
+
+      // ONLY clicking [data-role="song-name"] inspects a song; clicking DLC label previews the DLC without inspect_node IPC
+      if (canInspectClickTarget(e.target) && row.kind === "song" && row.song) {
+        focusRow(row, true);
+        inspectSong(row.song, row.dlc);
+        return;
+      }
+      if (
+        row.kind === "dlc" &&
+        row.dlc &&
+        !e.target.closest(".badge") &&
+        e.target.closest(".node-label")
+      ) {
+        focusRow(row, true);
+        inspectDlcPreview(row.dlc);
+        return;
+      }
+
+      // Clicking row background, DLC row, Songs container, folder row, or badge only updates focus
       focusRow(row, true);
     });
 
     $("treeRows").addEventListener("dblclick", (e) => {
-      if (e.target.closest('[data-action="check"]') || e.target.closest('[data-action="expand"]')) return;
+      if (
+        e.target.closest('[data-action="check"]') ||
+        e.target.closest('[data-action="expand"]') ||
+        e.target.closest('[data-role="song-name"]')
+      ) {
+        return;
+      }
       const rowEl = e.target.closest(".tree-row");
       if (!rowEl) return;
       const row = state.visibleRows[parseInt(rowEl.dataset.idx, 10)];
       if (row && row.hasChildren) toggleExpandRow(row);
     });
 
-    // Tree Context Menu
     $("treeRows").addEventListener("contextmenu", (e) => {
       const rowEl = e.target.closest(".tree-row");
       if (!rowEl) return;
@@ -1696,6 +3385,7 @@
 
       if (e.key === "ArrowDown") {
         e.preventDefault();
+        // Keyboard navigation NEVER populates the right-hand contents pane!
         focusRow(state.visibleRows[Math.min(state.visibleRows.length - 1, curIdx + 1)], true);
         const el = document.querySelector(".tree-row.focused");
         if (el) el.scrollIntoView({ block: "nearest" });
@@ -1719,22 +3409,30 @@
       }
     });
 
-    // Inspector Actions
-    $("inspFilesList").addEventListener("click", (e) => {
-      const drill = e.target.closest("[data-drill]");
-      if (drill) {
-        const prefix = drill.dataset.drill;
-        focusRow(
-          {
-            id: "folder:" + prefix,
-            parentId: state.focusedId,
-            kind: "folder",
-            label: prefix.replace(/\/$/, "").split("/").pop(),
-            prefix,
-            dlc: state.inspector.node ? state.inspector.node.dlc : null,
-          },
-          true
-        );
+    // Shared Right-Hand Contents Pane Interactions (file checks, open local, preview player)
+    $("inspectorPane").addEventListener("click", (e) => {
+      const revealBtn = e.target.closest("#btnRevealLocal");
+      if (revealBtn) {
+        post({ cmd: "open_path", rel_path: state.inspector.relPath || "" });
+        return;
+      }
+
+      const dlFilesBtn = e.target.closest("#btnDownloadInspFiles");
+      if (dlFilesBtn) {
+        const picked = Array.from(state.inspector.checkedFiles)
+          .map((i) => state.inspector.files[i])
+          .filter(Boolean);
+        if (!picked.length) return;
+        post({
+          cmd: "start_download",
+          action: "files",
+          dlc_names: [],
+          songs: [],
+          prefixes: [],
+          files: picked,
+          output_dir: $("inpOutputDir").value.trim(),
+          workers: parseInt($("selWorkers").value, 10) || 6,
+        });
         return;
       }
 
@@ -1743,50 +3441,119 @@
         const idx = parseInt(chk.dataset.inspCheck, 10);
         if (state.inspector.checkedFiles.has(idx)) {
           state.inspector.checkedFiles.delete(idx);
-          chk.classList.remove("on");
-          chk.innerHTML = "";
         } else {
           state.inspector.checkedFiles.add(idx);
-          chk.classList.add("on");
-          chk.innerHTML = ICONS.check;
         }
-        const btn = $("btnDownloadInspFiles");
-        if (state.inspector.checkedFiles.size > 0) {
-          btn.style.display = "inline-flex";
-          btn.textContent = `Download ${state.inspector.checkedFiles.size} File${state.inspector.checkedFiles.size === 1 ? "" : "s"}`;
-        } else {
-          btn.style.display = "none";
+        renderInspectorPane();
+        return;
+      }
+
+      // Action footer buttons (delegated so Song/Gear layouts swap cleanly)
+      const actBtn = e.target.closest("#actionsGrid button");
+      if (actBtn) {
+        switch (actBtn.id) {
+          case "actSongs":
+            triggerDownload("songs");
+            break;
+          case "actSyncMissing":
+            triggerDownload("songs", true);
+            break;
+          case "actSongsMv":
+            triggerDownload("songs_mv");
+            break;
+          case "actPreview":
+            triggerDownload("preview");
+            break;
+          case "actAssets":
+            triggerDownload("assets");
+            break;
+          case "actDlc":
+            triggerDownload("dlc");
+            break;
+          case "actGearPack": {
+            const pfx =
+              state.gearsChecked.size > 0
+                ? Array.from(state.gearsChecked)
+                : state.inspector.kind === "gear" && state.inspector.prefix
+                  ? [state.inspector.prefix]
+                  : [];
+            triggerDownload("gear", null, { dlcNames: [], songs: [], prefixes: pfx });
+            break;
+          }
+          case "actGearSyncMissing": {
+            const pfx =
+              state.gearsChecked.size > 0
+                ? Array.from(state.gearsChecked)
+                : state.inspector.kind === "gear" && state.inspector.prefix
+                  ? [state.inspector.prefix]
+                  : [];
+            triggerDownload("gear", true, { dlcNames: [], songs: [], prefixes: pfx });
+            break;
+          }
+          case "actGearCategory":
+            $("btnGearsDownloadCategory").click();
+            break;
+          case "actGearChecked":
+            $("btnGearsDownloadChecked").click();
+            break;
         }
       }
     });
 
-    $("btnDownloadInspFiles").addEventListener("click", () => {
-      const picked = Array.from(state.inspector.checkedFiles)
-        .map((i) => state.inspector.files[i])
-        .filter(Boolean);
-      if (!picked.length) return;
-      post({
-        cmd: "start_download",
-        action: "files",
-        dlc_names: [],
-        songs: [],
-        prefixes: [],
-        files: picked,
-        output_dir: $("inpOutputDir").value.trim(),
-        workers: parseInt($("selWorkers").value, 10) || 6,
-      });
-    });
+    // Global Preview Media Player Delegation (Inspector & Sheet Modal)
+    document.addEventListener("click", (e) => {
+      const modeBtn = e.target.closest("[data-player-mode]");
+      if (modeBtn && !modeBtn.disabled) {
+        const box = modeBtn.closest("[data-player-scope]");
+        if (!box) return;
+        const scope = box.dataset.playerScope;
+        const nextMode = modeBtn.dataset.playerMode;
+        box.dataset.mode = nextMode;
+        box.querySelectorAll("[data-player-mode]").forEach((b) =>
+          b.classList.toggle("active", b.dataset.playerMode === nextMode)
+        );
+        if (scope === "modal") state.modal.mediaMode = nextMode;
+        const stage = box.querySelector(".preview-video-stage");
+        if (stage && nextMode !== "webm") stage.style.display = "none";
+        togglePlayMedia(
+          scope,
+          box.dataset.songKey,
+          nextMode,
+          box.dataset.ogg,
+          box.dataset.webm
+        );
+        return;
+      }
 
-    $("btnRevealLocal").addEventListener("click", () => {
-      post({ cmd: "open_path", rel_path: state.inspector.relPath || "" });
-    });
+      const playBtn = e.target.closest("[data-player-play]");
+      if (playBtn && !playBtn.disabled) {
+        const box = playBtn.closest("[data-player-scope]");
+        if (!box) return;
+        togglePlayMedia(
+          box.dataset.playerScope,
+          box.dataset.songKey,
+          box.dataset.mode || "ogg",
+          box.dataset.ogg,
+          box.dataset.webm
+        );
+        return;
+      }
 
-    $("actSongs").addEventListener("click", () => triggerDownload("songs"));
-    $("actSyncMissing").addEventListener("click", () => triggerDownload("songs", true));
-    $("actSongsMv").addEventListener("click", () => triggerDownload("songs_mv"));
-    $("actAssets").addEventListener("click", () => triggerDownload("assets"));
-    $("actDlc").addEventListener("click", () => triggerDownload("dlc"));
-    $("actFolder").addEventListener("click", () => triggerDownload("folder"));
+      const seekBar = e.target.closest("[data-player-seek]");
+      if (seekBar) {
+        const box = seekBar.closest("[data-player-scope]");
+        if (!box || state.player.scope !== box.dataset.playerScope) return;
+        const rect = seekBar.getBoundingClientRect();
+        const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        const vid = box.querySelector("video");
+        if (activeAudioEl && activeAudioEl.duration) {
+          activeAudioEl.currentTime = ratio * activeAudioEl.duration;
+          if (vid && vid.duration) vid.currentTime = (ratio * activeAudioEl.duration) % vid.duration;
+        } else if (vid && vid.duration) {
+          vid.currentTime = ratio * vid.duration;
+        }
+      }
+    });
 
     $("btnBrowseDir").addEventListener("click", () => post({ cmd: "pick_output_dir" }));
     $("btnSettingsBrowse").addEventListener("click", () => post({ cmd: "pick_output_dir" }));
@@ -1803,69 +3570,100 @@
       post(collectSettingsPayload(true));
     });
 
-    // View 2: Catalog Wiring
+    // View 2: Songs Catalog Wiring
     $("btnLoadAllSongs").addEventListener("click", () => post({ cmd: "load_all_songs" }));
     $("selCatDlc").addEventListener("change", (e) => {
       state.catalogDlcFilter = e.target.value;
       renderCatalog();
     });
-    document.querySelectorAll("[data-catsort]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const k = btn.dataset.catsort;
+    $("btnCatGrid").addEventListener("click", () => {
+      state.catalogMode = "grid";
+      $("btnCatGrid").classList.add("active");
+      $("btnCatCompact").classList.remove("active");
+      renderCatalog();
+    });
+    $("btnCatCompact").addEventListener("click", () => {
+      state.catalogMode = "compact";
+      $("btnCatCompact").classList.add("active");
+      $("btnCatGrid").classList.remove("active");
+      renderCatalog();
+    });
+
+    $("btnCatClear").addEventListener("click", () => {
+      state.catalogChecked.clear();
+      renderCatalog();
+      updateSelectionSummary();
+    });
+
+    $("catBody").addEventListener("click", (e) => {
+      const sortBtn = e.target.closest("[data-catsort]");
+      if (sortBtn) {
+        const k = sortBtn.dataset.catsort;
         if (state.catalogSortKey === k) state.catalogSortAsc = !state.catalogSortAsc;
         else {
           state.catalogSortKey = k;
           state.catalogSortAsc = true;
         }
         renderCatalog();
-      });
-    });
-
-    $("catSelectAllChk").addEventListener("click", () => {
-      const allOn =
-        state.catalogVisibleSongs.length > 0 &&
-        state.catalogVisibleSongs.every((s) => state.catalogChecked.has(s.id));
-      if (allOn) {
-        for (const s of state.catalogVisibleSongs) state.catalogChecked.delete(s.id);
-        $("catSelectAllChk").classList.remove("on");
-        $("catSelectAllChk").innerHTML = "";
-      } else {
-        for (const s of state.catalogVisibleSongs) state.catalogChecked.add(s.id);
-        $("catSelectAllChk").classList.add("on");
-        $("catSelectAllChk").innerHTML = ICONS.check;
+        return;
       }
-      renderCatalog();
+
+      if (e.target.closest("#catSelectAllChk")) {
+        const allOn =
+          state.catalogVisibleSongs.length > 0 &&
+          state.catalogVisibleSongs.every((s) => state.catalogChecked.has(s.id));
+        if (allOn) {
+          for (const s of state.catalogVisibleSongs) state.catalogChecked.delete(s.id);
+        } else {
+          for (const s of state.catalogVisibleSongs) state.catalogChecked.add(s.id);
+        }
+        renderCatalog();
+        updateSelectionSummary();
+        return;
+      }
+
+      const chk = e.target.closest("[data-cat-chk]");
+      if (chk) {
+        const song = state.catalogVisibleSongs[parseInt(chk.dataset.catChk, 10)];
+        if (!song) return;
+        if (state.catalogChecked.has(song.id)) state.catalogChecked.delete(song.id);
+        else state.catalogChecked.add(song.id);
+        renderCatalog();
+        updateSelectionSummary();
+        return;
+      }
+
+      const prevBtn = e.target.closest('[data-role="song-preview"]');
+      if (prevBtn && !prevBtn.disabled) {
+        const song = state.catalogVisibleSongs[parseInt(prevBtn.dataset.catIdx, 10)];
+        if (!song) return;
+        const m = resolveSongPreviewMedia(song, state.previewIndex);
+        togglePlayMedia("catalog", song.id, m.oggKey ? "ogg" : "webm", m.oggKey, m.webmKey);
+        return;
+      }
+
+      // Strict click-only: ONLY clicking [data-role="song-name"] inspects into right-hand contents pane!
+      if (canInspectClickTarget(e.target)) {
+        const btn = e.target.closest('[data-role="song-name"]');
+        const song = btn && state.catalogVisibleSongs[parseInt(btn.dataset.catIdx, 10)];
+        if (song) {
+          inspectSong(song, state.dlcMap.get(song.dlc));
+        }
+      }
     });
 
-    $("btnCatClear").addEventListener("click", () => {
-      state.catalogChecked.clear();
-      $("catSelectAllChk").classList.remove("on");
-      $("catSelectAllChk").innerHTML = "";
-      renderCatalog();
-    });
-
-    $("catRows").addEventListener("click", (e) => {
-      const rowEl = e.target.closest(".catalog-row");
-      if (!rowEl) return;
-      const song = state.catalogVisibleSongs[parseInt(rowEl.dataset.catIdx, 10)];
-      if (!song) return;
-      if (state.catalogChecked.has(song.id)) state.catalogChecked.delete(song.id);
-      else state.catalogChecked.add(song.id);
-      renderCatalog();
-    });
-
-    $("catRows").addEventListener("contextmenu", (e) => {
-      const rowEl = e.target.closest(".catalog-row");
-      if (!rowEl) return;
+    $("catBody").addEventListener("contextmenu", (e) => {
+      const card = e.target.closest("[data-song-card-id]");
+      if (!card) return;
       e.preventDefault();
-      const song = state.catalogVisibleSongs[parseInt(rowEl.dataset.catIdx, 10)];
+      const sid = card.dataset.songCardId;
+      let song = state.catalogVisibleSongs.find((s) => s.id === sid);
       if (!song) return;
-      const dlc = state.dlcMap.get(song.dlc);
       openContextMenu(e.clientX, e.clientY, {
         kind: "song",
         label: song.title,
         prefix: song.prefix,
-        dlc,
+        dlc: state.dlcMap.get(song.dlc),
         song,
       });
     });
@@ -1899,27 +3697,202 @@
       triggerDownload("songs", true, { dlcNames: [], songs, prefixes: [] });
     });
 
-    // View 3: Local Audit Wiring
+    // View 3: Sheet Wiring
+    $("btnSheetReload").addEventListener("click", () => {
+      if (!state.connected) return showToast("Connect to stash first.");
+      state.sheetLoading = true;
+      post({ cmd: "load_sheet", force: true });
+      renderSheet();
+    });
+    $("sheetDlcFilter").addEventListener("change", (e) => {
+      state.sheetDlcFilter = e.target.value;
+      renderSheet();
+    });
+    $("sheetR2Filter").addEventListener("change", (e) => {
+      state.sheetR2Filter = e.target.value;
+      renderSheet();
+    });
+    $("sheetTabs").addEventListener("click", (e) => {
+      const tabBtn = e.target.closest("[data-sheet-tab]");
+      if (!tabBtn) return;
+      state.activeSheetTab = tabBtn.dataset.sheetTab;
+      state.sheetDlcFilter = "";
+      $("sheetDlcFilter").value = "";
+      renderSheet();
+    });
+    $("sheetTableHead").addEventListener("click", (e) => {
+      const th = e.target.closest("[data-sheetsort]");
+      if (!th) return;
+      const k = th.dataset.sheetsort;
+      if (state.sheetSortKey === k) state.sheetSortAsc = !state.sheetSortAsc;
+      else {
+        state.sheetSortKey = k;
+        state.sheetSortAsc = true;
+      }
+      renderSheet();
+    });
+    $("sheetTableBody").addEventListener("click", (e) => {
+      const modalBtn = e.target.closest("[data-open-modal]");
+      if (modalBtn) {
+        openSheetModalForRow(parseInt(modalBtn.dataset.openModal, 10));
+        return;
+      }
+      const jumpBtn = e.target.closest("[data-jump-catalog]");
+      if (jumpBtn && !jumpBtn.disabled) {
+        const { row } = findSheetRowByIndex(parseInt(jumpBtn.dataset.jumpCatalog, 10));
+        if (!row) return;
+        const target = {
+          songId: row.song_id,
+          matchedSongId: row.matched_song_id,
+          matchedDlc: row.matched_dlc,
+        };
+        const allLoaded =
+          state.dlcs.length > 0 && state.dlcs.every((d) => d.songsLoaded);
+        const dlcLoaded =
+          target.matchedDlc &&
+          state.dlcMap.get(target.matchedDlc) &&
+          state.dlcMap.get(target.matchedDlc).songsLoaded;
+        if (allLoaded || dlcLoaded) {
+          executeCatalogJump(target);
+        } else {
+          state.pendingCatalogJump = target;
+          showToast("Indexing songs to open in Catalog...");
+          post({ cmd: "load_all_songs" });
+        }
+      }
+    });
+
+    // Sheet Modal Wiring
+    $("modalBtnClose").addEventListener("click", () => {
+      stopActivePlayer(false);
+      state.modal.open = false;
+      renderModal();
+    });
+    $("sheetModal").addEventListener("click", (e) => {
+      if (e.target === $("sheetModal")) {
+        stopActivePlayer(false);
+        state.modal.open = false;
+        renderModal();
+      }
+    });
+    $("modalBtnViewSongs").addEventListener("click", () => {
+      const row = state.modal.row;
+      const data = state.modal.popupData;
+      if (!row) return;
+      stopActivePlayer(false);
+      state.modal.open = false;
+      renderModal();
+      const target = {
+        songId: row.song_id,
+        matchedSongId: (data && data.matched_song_id) || row.matched_song_id,
+        matchedDlc: (data && data.matched_dlc) || row.matched_dlc,
+      };
+      const allLoaded =
+        state.dlcs.length > 0 && state.dlcs.every((d) => d.songsLoaded);
+      const dlcLoaded =
+        target.matchedDlc &&
+        state.dlcMap.get(target.matchedDlc) &&
+        state.dlcMap.get(target.matchedDlc).songsLoaded;
+      if (allLoaded || dlcLoaded) {
+        executeCatalogJump(target);
+      } else {
+        state.pendingCatalogJump = target;
+        showToast("Indexing songs to open in Catalog...");
+        post({ cmd: "load_all_songs" });
+      }
+    });
+
+    function buildModalSongTarget() {
+      const data = state.modal.popupData;
+      if (data && data.song) return data.song;
+      const row = state.modal.row;
+      if (!data || !data.matched_prefix) return null;
+      return {
+        dlc: data.matched_dlc || row.dlc,
+        title: row.title_en || row.title_kr,
+        prefix: data.matched_prefix,
+        song_id_num: row.song_id,
+      };
+    }
+
+    $("modalDlChart").addEventListener("click", () => {
+      const s = buildModalSongTarget();
+      if (s) triggerDownload("songs", null, { dlcNames: [], songs: [s], prefixes: [] });
+    });
+    $("modalDlMv").addEventListener("click", () => {
+      const s = buildModalSongTarget();
+      if (s) triggerDownload("songs_mv", null, { dlcNames: [], songs: [s], prefixes: [] });
+    });
+    $("modalDlPreview").addEventListener("click", () => {
+      const s = buildModalSongTarget();
+      if (s) triggerDownload("preview", null, { dlcNames: [], songs: [s], prefixes: [] });
+    });
+
+    // View 4: Gears & Assets Wiring
+    $("btnGearsReload").addEventListener("click", () => {
+      if (!state.connected) return showToast("Connect to stash first.");
+      state.gearsLoading = true;
+      post({ cmd: "load_gears_assets", force: true });
+      renderGears();
+    });
+    $("btnGearsClear").addEventListener("click", () => {
+      state.gearsChecked.clear();
+      renderGears();
+      updateSelectionSummary();
+    });
+    $("gearsTabsBar").addEventListener("click", (e) => {
+      const tab = e.target.closest("[data-gcat]");
+      if (!tab) return;
+      state.gearsCategory = tab.dataset.gcat;
+      renderGears();
+    });
+    $("gearsGrid").addEventListener("click", (e) => {
+      const chk = e.target.closest('[data-role="gear-check"]');
+      if (chk) {
+        const pfx = chk.dataset.gearPrefix;
+        if (state.gearsChecked.has(pfx)) state.gearsChecked.delete(pfx);
+        else state.gearsChecked.add(pfx);
+        renderGears();
+        updateSelectionSummary();
+        return;
+      }
+      if (!canInspectClickTarget(e.target)) return;
+      const card = e.target.closest('[data-role="gear-card"]');
+      if (!card) return;
+      const gear = state.gearsEntries.find((g) => g.prefix === card.dataset.gearPrefix);
+      if (gear) inspectGearEntry(gear);
+    });
+    $("btnGearsDownloadChecked").addEventListener("click", () => {
+      const prefixes = Array.from(state.gearsChecked);
+      if (!prefixes.length) return showToast("Check at least one gear or asset pack.");
+      triggerDownload("gear", null, { dlcNames: [], songs: [], prefixes });
+    });
+    $("btnGearsDownloadCategory").addEventListener("click", () => {
+      const prefixes = (state.gearsEntries || [])
+        .filter((g) => state.gearsCategory === "all" || g.category === state.gearsCategory)
+        .map((g) => g.prefix);
+      if (!prefixes.length) return showToast("No gear packs in this category.");
+      triggerDownload("gear", null, { dlcNames: [], songs: [], prefixes });
+    });
+
+    // View 5: Local Audit Wiring
     $("btnLibRescan").addEventListener("click", () => post({ cmd: "run_local_audit" }));
     $("btnLibOpenDir").addEventListener("click", () => post({ cmd: "open_path", rel_path: "" }));
     $("btnCleanAllParts").addEventListener("click", () => {
       post({ cmd: "clean_part_files", rel_path: "" });
     });
-
     $("auditDlcList").addEventListener("click", (e) => {
       const btn = e.target.closest("[data-audit-sync]");
       if (!btn) return;
-      const dlcName = btn.dataset.auditSync;
-      triggerDownload("dlc", true, { dlcNames: [dlcName], songs: [], prefixes: [] });
+      triggerDownload("dlc", true, { dlcNames: [btn.dataset.auditSync], songs: [], prefixes: [] });
     });
-
     $("auditPartList").addEventListener("click", (e) => {
       const btn = e.target.closest("[data-del-part]");
       if (!btn) return;
       post({ cmd: "clean_part_files", rel_path: btn.dataset.delPart });
     });
 
-    // View 4: Transfers & Queue Wiring
+    // View 6: Transfers & Queue Wiring
     $("btnClearQueue").addEventListener("click", () => post({ cmd: "clear_queue" }));
     $("btnXferCancel").addEventListener("click", () => post({ cmd: "cancel" }));
     $("btnCancel").addEventListener("click", () => post({ cmd: "cancel" }));
@@ -1928,7 +3901,6 @@
       const rm = e.target.closest("[data-rm-job]");
       if (rm) post({ cmd: "remove_queued", job_id: parseInt(rm.dataset.rmJob, 10) });
     });
-
     $("historyList").addEventListener("click", (e) => {
       const retry = e.target.closest("[data-retry-job]");
       if (retry) {
@@ -1945,7 +3917,6 @@
         post({ cmd: "open_exact_file", abs_path: dirBtn.dataset.openDir });
       }
     });
-
     $("selLogFilter").addEventListener("change", (e) => {
       state.logFilter = e.target.value;
       renderLogs();
@@ -1955,7 +3926,7 @@
       renderLogs();
     });
 
-    // View 5: Settings Wiring
+    // View 7: Settings Wiring
     $("inpApiUrl").addEventListener("input", syncAuthUi);
     $("selPathMode").addEventListener("change", updatePathModePreview);
     $("inpDlcDir").addEventListener("input", updatePathModePreview);
@@ -1986,6 +3957,8 @@
       "selSettingsWorkers",
       "selDensity",
       "selDefaultSort",
+      "optAssetCache",
+      "selAssetCacheLimit",
       "inpExcludeExt",
       "inpIncludeExt",
       "inpBandwidthKbps",
@@ -1994,6 +3967,23 @@
         if (id === "selSettingsWorkers") $("selWorkers").value = $("selSettingsWorkers").value;
         post(collectSettingsPayload(true));
       });
+    }
+
+    if ($("btnCollapseInspector")) {
+      $("btnCollapseInspector").addEventListener("click", () => {
+        state.rightPaneCollapsed = true;
+        syncRightPaneVisibility();
+      });
+    }
+    if ($("btnExpandInspector")) {
+      $("btnExpandInspector").addEventListener("click", () => {
+        state.rightPaneCollapsed = false;
+        syncRightPaneVisibility();
+      });
+    }
+
+    if ($("btnClearAssetCache")) {
+      $("btnClearAssetCache").addEventListener("click", () => post({ cmd: "clear_cache" }));
     }
 
     $("btnSettingsSave").addEventListener("click", () => post(collectSettingsPayload(false)));
@@ -2019,21 +4009,16 @@
       menu.classList.add("open");
       const vw = window.innerWidth;
       const vh = window.innerHeight;
-      const mw = 220;
-      const mh = 190;
-      menu.style.left = Math.min(x, vw - mw) + "px";
-      menu.style.top = Math.min(y, vh - mh) + "px";
+      menu.style.left = Math.min(x, vw - 220) + "px";
+      menu.style.top = Math.min(y, vh - 220) + "px";
     }
-
     function closeContextMenu() {
       $("ctxMenu").classList.remove("open");
       state.ctxTarget = null;
     }
-
     document.addEventListener("click", (e) => {
       if (!e.target.closest("#ctxMenu")) closeContextMenu();
     });
-
     $("ctxMenu").addEventListener("click", (e) => {
       const btn = e.target.closest("[data-ctx]");
       if (!btn || !state.ctxTarget) return;
@@ -2046,14 +4031,20 @@
         songs: row.song ? [row.song] : [],
         prefixes: row.prefix ? [row.prefix] : [],
       };
-
       if (act === "songs") triggerDownload("songs", null, target);
       else if (act === "songs_mv") triggerDownload("songs_mv", null, target);
+      else if (act === "preview") triggerDownload("preview", null, target);
       else if (act === "sync_missing") {
         triggerDownload(row.kind === "dlc" ? "dlc" : "songs", true, target);
       } else if (act === "dlc") triggerDownload("dlc", null, target);
       else if (act === "open_local") {
-        post({ cmd: "open_path", rel_path: state.inspector.relPath || "" });
+        const relPath =
+          row.relPath ||
+          row.rel_path ||
+          (state.inspector.active && state.inspector.prefix === row.prefix
+            ? state.inspector.relPath
+            : "");
+        post({ cmd: "open_path", rel_path: relPath || "", prefix: row.prefix || "" });
       } else if (act === "copy_prefix") {
         if (navigator.clipboard && row.prefix) {
           navigator.clipboard.writeText(row.prefix).then(() => showToast("Copied bucket prefix"));
@@ -2061,10 +4052,10 @@
       }
     });
 
-    // Resizer
+    // Vertical Resizer for Shared Right-Hand Contents Pane
     const resizer = $("paneResizer");
-    const treePane = $("treePane");
-    const workspace = $("workspace");
+    const inspPane = $("inspectorPane");
+    const shell = $("workspaceShell");
     let dragging = false;
     resizer.addEventListener("pointerdown", (e) => {
       dragging = true;
@@ -2073,9 +4064,9 @@
     });
     resizer.addEventListener("pointermove", (e) => {
       if (!dragging) return;
-      const rect = workspace.getBoundingClientRect();
-      const pct = ((e.clientX - rect.left) / rect.width) * 100;
-      treePane.style.width = Math.max(32, Math.min(72, pct)).toFixed(1) + "%";
+      const rect = shell.getBoundingClientRect();
+      const width = Math.max(330, Math.min(540, rect.right - e.clientX));
+      inspPane.style.width = width.toFixed(0) + "px";
     });
     resizer.addEventListener("pointerup", (e) => {
       if (!dragging) return;
@@ -2084,11 +4075,11 @@
       resizer.classList.remove("dragging");
     });
 
-    // Global Keyboard Shortcuts
+    // Global Keyboard Shortcuts (Ctrl+1..7)
     window.addEventListener("keydown", (e) => {
-      if ((e.ctrlKey || e.metaKey) && ["1", "2", "3", "4", "5"].includes(e.key)) {
+      if ((e.ctrlKey || e.metaKey) && ["1", "2", "3", "4", "5", "6", "7"].includes(e.key)) {
         e.preventDefault();
-        const views = ["browse", "catalog", "library", "transfers", "settings"];
+        const views = ["browse", "catalog", "sheet", "gears", "library", "transfers", "settings"];
         switchView(views[parseInt(e.key, 10) - 1]);
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
         e.preventDefault();
@@ -2098,7 +4089,11 @@
         if (document.activeElement && document.activeElement.tagName === "INPUT") return;
         e.preventDefault();
         if (state.activeView === "browse") $("btnSelectVisible").click();
-        else if (state.activeView === "catalog") $("catSelectAllChk").click();
+        else if (state.activeView === "catalog") {
+          for (const s of state.catalogVisibleSongs) state.catalogChecked.add(s.id);
+          renderCatalog();
+          updateSelectionSummary();
+        }
       } else if (e.altKey && e.key === "ArrowLeft") {
         e.preventDefault();
         $("btnNavBack").click();
@@ -2113,7 +4108,11 @@
         if (!state.scanBusy) $("btnRefresh").click();
       } else if (e.key === "Escape") {
         closeContextMenu();
-        if (state.transferRunning || state.scanBusy) {
+        if (state.modal.open) {
+          stopActivePlayer(false);
+          state.modal.open = false;
+          renderModal();
+        } else if (state.transferRunning || state.scanBusy) {
           e.preventDefault();
           post({ cmd: "cancel" });
         } else if (document.activeElement === $("searchInput") && state.filterText) {
@@ -2124,4 +4123,4 @@
 
     post({ cmd: "ui_ready" });
   });
-})();
+})(typeof globalThis !== "undefined" ? globalThis : window);

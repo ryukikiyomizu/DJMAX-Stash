@@ -57,6 +57,10 @@ pub struct Config {
     pub ui_density: String,
     #[serde(default = "default_sort_mode")]
     pub default_sort: String,
+    #[serde(default = "default_true")]
+    pub asset_cache_enabled: bool,
+    #[serde(default = "default_asset_cache_limit_mb")]
+    pub asset_cache_limit_mb: u64,
 
     #[serde(skip)]
     pub source_path: String,
@@ -101,6 +105,9 @@ fn default_retries() -> usize {
 fn default_true() -> bool {
     true
 }
+fn default_asset_cache_limit_mb() -> u64 {
+    512
+}
 
 impl Default for Config {
     fn default() -> Self {
@@ -128,6 +135,8 @@ impl Default for Config {
             path_mode: default_path_mode(),
             ui_density: default_ui_density(),
             default_sort: default_sort_mode(),
+            asset_cache_enabled: true,
+            asset_cache_limit_mb: default_asset_cache_limit_mb(),
             source_path: String::new(),
             save_path: user_config_path().to_string_lossy().into_owned(),
         }

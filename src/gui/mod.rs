@@ -1,16 +1,25 @@
 use crate::core::api::{RemoteObject, StashApi};
+use crate::core::assets::{
+    asset_key, dlc_eyecatch_key, fetch_dlc_eyecatch_map, fetch_song_preview_index,
+    load_gears_assets, resolve_song_media, DlcEyecatchMap, GearAssetEntry, SongMediaKeys,
+    SongPreviewEntry,
+};
 use crate::core::auth::{cloudflare_access_login, cloudflare_access_token, uses_cloudflare_access};
 use crate::core::browser::{
-    auto_detect_layout, Dlc, DownloadItem, DownloadPlan, FolderInfo, Song, StashBrowser,
+    auto_detect_layout, is_full_video_key, parse_song_id_num, Dlc, DownloadItem, DownloadPlan,
+    FolderInfo, Song, StashBrowser,
 };
+pub mod protocol;
 use crate::core::config::{normalise_ext_list, save_config, Config};
 use crate::core::downloader::{run_download, DownloadEvent, DownloaderOptions};
 use crate::core::library::{
     audit_local_library, delete_part_files, inspect_dlc, inspect_folder, inspect_remote_file,
     inspect_song, LocalSummary,
 };
+use crate::core::sheet::{load_sheet_workbook, match_sheet_to_songs, SheetWorkbook};
 use crate::core::util::{
-    human_bytes, name_from_key, natural_cmp, normalise_prefix, rel_to_slash, APP_NAME, APP_VERSION,
+    human_bytes, name_from_key, natural_cmp, norm_key, normalise_prefix, rel_to_slash, APP_NAME,
+    APP_VERSION,
 };
 use futures::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -95,6 +104,10 @@ struct BackendState {
     dlcs: Vec<Dlc>,
     folders_by_dlc: HashMap<String, Vec<FolderInfo>>,
     songs_by_dlc: HashMap<String, Vec<Song>>,
+    eyecatch_map: DlcEyecatchMap,
+    preview_index: HashMap<String, SongPreviewEntry>,
+    sheet_workbook: Option<SheetWorkbook>,
+    gear_entries: Vec<GearAssetEntry>,
     scan_busy: bool,
     scan_cancel: Option<CancellationToken>,
     catalog_loading: bool,
@@ -155,6 +168,10 @@ struct IpcMessage {
     #[serde(default)]
     default_sort: Option<String>,
     #[serde(default)]
+    asset_cache_enabled: Option<bool>,
+    #[serde(default)]
+    asset_cache_limit_mb: Option<u64>,
+    #[serde(default)]
     silent: bool,
 
     // tree / inspector / queue / library parameters
@@ -186,6 +203,40 @@ struct IpcMessage {
     prefixes: Vec<String>,
     #[serde(default)]
     files: Vec<FileDto>,
+
+    // sheet / popup / gears parameters
+    #[serde(default)]
+    force: bool,
+    #[serde(default)]
+    row_index: usize,
+    #[serde(default)]
+    sheet_name: String,
+    #[serde(default)]
+    song_id: Option<u32>,
+    #[serde(default)]
+    song_code: String,
+    #[serde(default)]
+    title_en: String,
+    #[serde(default)]
+    title_kr: String,
+    #[serde(default)]
+    dlc: String,
+    #[serde(default)]
+    artist: String,
+    #[serde(default)]
+    matched_prefix: String,
+    #[serde(default)]
+    matched_dlc: String,
+    #[serde(default)]
+    matched_song_id: String,
+    #[serde(default)]
+    gear_id: String,
+    #[serde(default)]
+    category: String,
+    #[serde(default)]
+    display_name: String,
+    #[serde(default)]
+    accent_color: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -199,10 +250,18 @@ struct SongDto {
     chart_dir: Option<String>,
     #[serde(default)]
     subfolders: Vec<String>,
+    #[serde(default)]
+    song_id_num: Option<u32>,
+    #[serde(default)]
+    preview_prefix: Option<String>,
+    #[serde(default)]
+    has_preview: bool,
 }
 
 impl From<SongDto> for Song {
     fn from(d: SongDto) -> Self {
+        let song_id_num = d.song_id_num.or_else(|| parse_song_id_num(&d.title));
+        let has_preview = d.has_preview || d.preview_prefix.is_some();
         Song {
             dlc: d.dlc,
             title: d.title,
@@ -210,6 +269,9 @@ impl From<SongDto> for Song {
             chart_prefix: d.chart_prefix,
             chart_dir: d.chart_dir,
             subfolders: d.subfolders,
+            song_id_num,
+            preview_prefix: d.preview_prefix,
+            has_preview,
         }
     }
 }
@@ -292,6 +354,10 @@ pub fn run_gui(rt_handle: Handle, cfg: Config, autoconnect: bool) -> i32 {
         dlcs: Vec::new(),
         folders_by_dlc: HashMap::new(),
         songs_by_dlc: HashMap::new(),
+        eyecatch_map: DlcEyecatchMap::default(),
+        preview_index: HashMap::new(),
+        sheet_workbook: None,
+        gear_entries: Vec::new(),
         scan_busy: false,
         scan_cancel: None,
         catalog_loading: false,
@@ -308,9 +374,23 @@ pub fn run_gui(rt_handle: Handle, cfg: Config, autoconnect: bool) -> i32 {
     let state_ipc = state.clone();
     let proxy_ipc = proxy.clone();
     let rt_ipc = rt_handle.clone();
+    let state_proto = state.clone();
+    let rt_proto = rt_handle.clone();
+    let cache_dir = protocol::default_asset_cache_dir();
 
     let webview = match WebViewBuilder::new()
         .with_background_color((12, 13, 16, 255))
+        .with_asynchronous_custom_protocol("stash".into(), move |_webview_id, request, responder| {
+            let api_opt = state_proto
+                .lock()
+                .ok()
+                .and_then(|st| st.browser.as_ref().map(|b| b.api.clone()));
+            let cache = cache_dir.clone();
+            rt_proto.spawn(async move {
+                let resp = protocol::handle_stash_request(request, api_opt, &cache).await;
+                responder.respond(resp);
+            });
+        })
         .with_html(html_doc)
         .with_ipc_handler(move |req| {
             let body = req.body();
@@ -517,6 +597,12 @@ fn apply_msg_to_cfg(cfg: &mut Config, msg: &IpcMessage) -> bool {
     }
     if let Some(ref v) = msg.default_sort {
         cfg.default_sort = v.clone();
+    }
+    if let Some(v) = msg.asset_cache_enabled {
+        cfg.asset_cache_enabled = v;
+    }
+    if let Some(v) = msg.asset_cache_limit_mb {
+        cfg.asset_cache_limit_mb = v;
     }
 
     *cfg = cfg.clone().normalised();
@@ -740,6 +826,68 @@ fn handle_ipc(
             });
         }
 
+        "get_cache_stats" => {
+            let (enabled, limit_mb, sheet_path) = {
+                let st = state.lock().unwrap();
+                (
+                    st.cfg.asset_cache_enabled,
+                    st.cfg.asset_cache_limit_mb,
+                    crate::core::sheet::sheet_cache_path(&st.cfg),
+                )
+            };
+            let cdir = protocol::default_asset_cache_dir();
+            let (asset_files, asset_bytes) = protocol::asset_cache_stats(&cdir);
+            let sheet_bytes = std::fs::metadata(&sheet_path).map(|m| m.len()).unwrap_or(0);
+            emit(
+                &proxy,
+                serde_json::json!({
+                    "type": "cache_stats",
+                    "asset_files": asset_files,
+                    "asset_bytes": asset_bytes,
+                    "sheet_bytes": sheet_bytes,
+                    "cache_dir": cdir.to_string_lossy(),
+                    "enabled": enabled,
+                    "limit_mb": limit_mb,
+                }),
+            );
+        }
+
+        "clear_cache" => {
+            let (enabled, limit_mb, sheet_path) = {
+                let st = state.lock().unwrap();
+                (
+                    st.cfg.asset_cache_enabled,
+                    st.cfg.asset_cache_limit_mb,
+                    crate::core::sheet::sheet_cache_path(&st.cfg),
+                )
+            };
+            let cdir = protocol::default_asset_cache_dir();
+            let (removed, freed) = protocol::clear_asset_cache(&cdir);
+            let _ = std::fs::remove_file(&sheet_path);
+            let (asset_files, asset_bytes) = protocol::asset_cache_stats(&cdir);
+            emit_log(
+                &proxy,
+                "ok",
+                format!("Cleared {removed} cached asset(s) ({:.1} MB freed)", freed as f64 / (1024.0 * 1024.0)),
+            );
+            emit(
+                &proxy,
+                serde_json::json!({
+                    "type": "cache_stats",
+                    "asset_files": asset_files,
+                    "asset_bytes": asset_bytes,
+                    "sheet_bytes": 0,
+                    "cache_dir": cdir.to_string_lossy(),
+                    "enabled": enabled,
+                    "limit_mb": limit_mb,
+                }),
+            );
+            emit(
+                &proxy,
+                serde_json::json!({ "type": "toast", "msg": "Asset & sheet cache cleared." }),
+            );
+        }
+
         "save_config" => {
             let silent = msg.silent;
             let (saved, layout_changed, updated_cfg) = {
@@ -756,6 +904,13 @@ fn handle_ipc(
                     "config": updated_cfg,
                 }),
             );
+            if updated_cfg.asset_cache_limit_mb > 0 {
+                let cdir = protocol::default_asset_cache_dir();
+                protocol::prune_asset_cache(
+                    &cdir,
+                    updated_cfg.asset_cache_limit_mb.saturating_mul(1024 * 1024),
+                );
+            }
             if layout_changed {
                 let s_cl = state.clone();
                 let p_cl = proxy.clone();
@@ -781,7 +936,7 @@ fn handle_ipc(
 
         "load_songs" => {
             let dlc_name = msg.dlc_name.clone();
-            let (browser, dlc_opt, folders, out_dir) = {
+            let (browser, dlc_opt, folders, out_dir, preview_index) = {
                 let st = state.lock().unwrap();
                 let dlc = st.dlcs.iter().find(|d| d.name == dlc_name).cloned();
                 let folders = st.folders_by_dlc.get(&dlc_name).cloned().unwrap_or_default();
@@ -790,6 +945,7 @@ fn handle_ipc(
                     dlc,
                     folders,
                     PathBuf::from(&st.cfg.output_dir),
+                    st.preview_index.clone(),
                 )
             };
             let (Some(browser), Some(dlc)) = (browser, dlc_opt) else {
@@ -800,19 +956,17 @@ fn handle_ipc(
             rt.spawn(async move {
                 match browser.songs(&dlc, false).await {
                     Ok(songs) => {
-                        let song_payloads = serialize_songs(&browser, &out_dir, &songs);
-                        let dlc_local = inspect_dlc(&browser, &out_dir, &dlc, &folders, Some(&songs));
                         if let Ok(mut st) = state_cl.lock() {
-                            st.songs_by_dlc.insert(dlc.name.clone(), songs);
+                            st.songs_by_dlc.insert(dlc.name.clone(), songs.clone());
                         }
-                        emit(
+                        emit_songs_loaded(
+                            &browser,
+                            &out_dir,
+                            &dlc,
+                            &folders,
+                            &songs,
+                            &preview_index,
                             &proxy_cl,
-                            serde_json::json!({
-                                "type": "songs_loaded",
-                                "dlc_name": dlc.name,
-                                "songs": song_payloads,
-                                "dlc_local": dlc_local,
-                            }),
                         );
                     }
                     Err(e) => {
@@ -827,7 +981,7 @@ fn handle_ipc(
         }
 
         "load_all_songs" => {
-            let (browser, dlcs, already_loaded, folders_map, out_dir) = {
+            let (browser, dlcs, cached_entries, already_loaded, folders_map, out_dir, preview_index) = {
                 let mut st = state.lock().unwrap();
                 if st.catalog_loading {
                     return;
@@ -837,14 +991,38 @@ fn handle_ipc(
                 };
                 st.catalog_loading = true;
                 let loaded: HashSet<String> = st.songs_by_dlc.keys().cloned().collect();
+                let cached: Vec<(Dlc, Vec<Song>)> = st
+                    .dlcs
+                    .iter()
+                    .filter_map(|d| {
+                        st.songs_by_dlc
+                            .get(&d.name)
+                            .map(|songs| (d.clone(), songs.clone()))
+                    })
+                    .collect();
                 (
                     b,
                     st.dlcs.clone(),
+                    cached,
                     loaded,
                     st.folders_by_dlc.clone(),
                     PathBuf::from(&st.cfg.output_dir),
+                    st.preview_index.clone(),
                 )
             };
+
+            for (dlc, songs) in &cached_entries {
+                let folders = folders_map.get(&dlc.name).map(|v| v.as_slice()).unwrap_or(&[]);
+                emit_songs_loaded(
+                    &browser,
+                    &out_dir,
+                    dlc,
+                    folders,
+                    songs,
+                    &preview_index,
+                    &proxy,
+                );
+            }
 
             let pending: Vec<Dlc> = dlcs
                 .iter()
@@ -855,8 +1033,25 @@ fn handle_ipc(
             let initial_done = total.saturating_sub(pending.len());
 
             if pending.is_empty() {
-                if let Ok(mut st) = state.lock() {
+                let updated_wb = {
+                    let mut st = state.lock().unwrap();
                     st.catalog_loading = false;
+                    let all_songs: Vec<Song> = st.songs_by_dlc.values().flatten().cloned().collect();
+                    let p_idx = st.preview_index.clone();
+                    let cfg_c = st.cfg.clone();
+                    st.sheet_workbook.as_mut().map(|wb| {
+                        rematch_sheet_with_songs_and_index(wb, &all_songs, &p_idx, &cfg_c);
+                        wb.clone()
+                    })
+                };
+                if let Some(wb) = updated_wb {
+                    emit(
+                        &proxy,
+                        serde_json::json!({
+                            "type": "sheet_loaded",
+                            "workbook": wb,
+                        }),
+                    );
                 }
                 emit(
                     &proxy,
@@ -892,20 +1087,18 @@ fn handle_ipc(
                 while let Some((dlc, res)) = stream.next().await {
                     completed += 1;
                     if let Ok(songs) = res {
-                        let song_payloads = serialize_songs(&browser, &out_dir, &songs);
                         let folders = folders_map.get(&dlc.name).cloned().unwrap_or_default();
-                        let dlc_local = inspect_dlc(&browser, &out_dir, &dlc, &folders, Some(&songs));
                         if let Ok(mut st) = state_cl.lock() {
-                            st.songs_by_dlc.insert(dlc.name.clone(), songs);
+                            st.songs_by_dlc.insert(dlc.name.clone(), songs.clone());
                         }
-                        emit(
+                        emit_songs_loaded(
+                            &browser,
+                            &out_dir,
+                            &dlc,
+                            &folders,
+                            &songs,
+                            &preview_index,
                             &proxy_cl,
-                            serde_json::json!({
-                                "type": "songs_loaded",
-                                "dlc_name": dlc.name,
-                                "songs": song_payloads,
-                                "dlc_local": dlc_local,
-                            }),
                         );
                     }
                     emit(
@@ -919,8 +1112,25 @@ fn handle_ipc(
                     );
                 }
 
-                if let Ok(mut st) = state_cl.lock() {
+                let updated_wb = {
+                    let mut st = state_cl.lock().unwrap();
                     st.catalog_loading = false;
+                    let all_songs: Vec<Song> = st.songs_by_dlc.values().flatten().cloned().collect();
+                    let p_idx = st.preview_index.clone();
+                    let cfg_c = st.cfg.clone();
+                    st.sheet_workbook.as_mut().map(|wb| {
+                        rematch_sheet_with_songs_and_index(wb, &all_songs, &p_idx, &cfg_c);
+                        wb.clone()
+                    })
+                };
+                if let Some(wb) = updated_wb {
+                    emit(
+                        &proxy_cl,
+                        serde_json::json!({
+                            "type": "sheet_loaded",
+                            "workbook": wb,
+                        }),
+                    );
                 }
                 emit(
                     &proxy_cl,
@@ -1008,7 +1218,11 @@ fn handle_ipc(
             let kind = msg.kind.clone();
             let dlc_name = msg.dlc_name.clone();
             let song_title = msg.song_title.clone();
-            let (browser, out_dir, dlc_opt, folders_opt, songs_opt) = {
+            let gear_id = msg.gear_id.clone();
+            let category = msg.category.clone();
+            let display_name = msg.display_name.clone();
+            let accent_color = msg.accent_color.clone();
+            let (browser, out_dir, dlc_opt, folders_opt, songs_opt, eyecatch_map, preview_index) = {
                 let st = state.lock().unwrap();
                 (
                     st.browser.clone(),
@@ -1016,6 +1230,8 @@ fn handle_ipc(
                     st.dlcs.iter().find(|d| d.name == dlc_name).cloned(),
                     st.folders_by_dlc.get(&dlc_name).cloned(),
                     st.songs_by_dlc.get(&dlc_name).cloned(),
+                    st.eyecatch_map.clone(),
+                    st.preview_index.clone(),
                 )
             };
             let Some(browser) = browser else {
@@ -1023,6 +1239,21 @@ fn handle_ipc(
             };
             let proxy_cl = proxy.clone();
             rt.spawn(async move {
+                if kind == "gear" {
+                    emit_gear_inspector(
+                        &browser,
+                        &out_dir,
+                        &proxy_cl,
+                        &prefix,
+                        &gear_id,
+                        &category,
+                        &display_name,
+                        &accent_color,
+                    )
+                    .await;
+                    return;
+                }
+
                 let rel_path = rel_to_slash(&browser.local_rel_path(&prefix));
 
                 if kind == "song" {
@@ -1031,44 +1262,43 @@ fn handle_ipc(
                             let total_bytes: u64 = objs.iter().map(|o| o.size).sum();
                             let song_obj = songs_opt
                                 .as_ref()
-                                .and_then(|list| list.iter().find(|s| s.title == song_title))
-                                .cloned();
-                            let local = if let Some(ref s) = song_obj {
-                                inspect_song(&browser, &out_dir, s)
-                            } else {
-                                inspect_folder(&browser, &out_dir, &prefix, Some(total_bytes))
-                            };
-
-                            let files_json: Vec<serde_json::Value> = objs
-                                .iter()
-                                .filter(|o| !o.key.ends_with('/'))
-                                .map(|o| {
-                                    let rel = rel_to_slash(&browser.local_rel_path(&o.key));
-                                    let display_name = o
-                                        .key
-                                        .strip_prefix(&prefix)
-                                        .unwrap_or(&o.key)
-                                        .to_string();
-                                    let st = inspect_remote_file(&browser, &out_dir, o);
-                                    serde_json::json!({
-                                        "key": o.key,
-                                        "name": name_from_key(&o.key),
-                                        "display_name": display_name,
-                                        "rel_path": rel,
-                                        "size": o.size,
-                                        "etag": o.etag,
-                                        "local": st.as_str(),
-                                        "matches_filter": browser.cfg().matches_file_filter(&o.key),
-                                    })
+                                .and_then(|list| {
+                                    list.iter()
+                                        .find(|s| s.title == song_title || s.prefix == prefix)
                                 })
-                                .collect();
+                                .cloned()
+                                .unwrap_or_else(|| {
+                                    build_song_from_objs(&dlc_name, &song_title, &prefix, &objs)
+                                });
+                            let local = inspect_song(&browser, &out_dir, &song_obj);
+                            let media = resolve_song_media(
+                                browser.cfg(),
+                                &song_obj,
+                                &preview_index,
+                                Some(&objs),
+                            );
+                            let dlc_eye = dlc_eyecatch_key(
+                                browser.cfg(),
+                                &song_obj.dlc,
+                                &eyecatch_map,
+                            );
+
+                            let files_json =
+                                serialize_song_files(&browser, &out_dir, &prefix, &objs);
 
                             emit(
                                 &proxy_cl,
                                 serde_json::json!({
                                     "type": "inspector_loaded",
+                                    "kind": "song",
                                     "prefix": prefix,
                                     "rel_path": rel_path,
+                                    "dlc_name": song_obj.dlc,
+                                    "song_title": song_obj.title,
+                                    "song_id_num": song_obj.song_id_num(),
+                                    "song": song_obj,
+                                    "media": media,
+                                    "dlc_eyecatch_key": dlc_eye,
                                     "local": local,
                                     "folders": [],
                                     "files": files_json,
@@ -1143,6 +1373,7 @@ fn handle_ipc(
                             &proxy_cl,
                             serde_json::json!({
                                 "type": "inspector_loaded",
+                                "kind": kind,
                                 "prefix": prefix,
                                 "rel_path": rel_path,
                                 "local": local,
@@ -1156,6 +1387,355 @@ fn handle_ipc(
                         emit_log(&proxy_cl, "warn", format!("Inspector error: {e}"));
                     }
                 }
+            });
+        }
+
+        "load_sheet" => {
+            let force = msg.force;
+            let (browser, loaded_songs, preview_index, cached_wb) = {
+                let st = state.lock().unwrap();
+                let all_songs: Vec<Song> = st.songs_by_dlc.values().flatten().cloned().collect();
+                (
+                    st.browser.clone(),
+                    all_songs,
+                    st.preview_index.clone(),
+                    if !force { st.sheet_workbook.clone() } else { None },
+                )
+            };
+            if let Some(mut wb) = cached_wb {
+                let cfg_c = { state.lock().unwrap().cfg.clone() };
+                rematch_sheet_with_songs_and_index(&mut wb, &loaded_songs, &preview_index, &cfg_c);
+                emit(
+                    &proxy,
+                    serde_json::json!({
+                        "type": "sheet_loaded",
+                        "workbook": wb,
+                    }),
+                );
+                return;
+            }
+            let Some(browser) = browser else {
+                emit(
+                    &proxy,
+                    serde_json::json!({
+                        "type": "sheet_error",
+                        "error": "Connect to stash before loading the spreadsheet.",
+                    }),
+                );
+                return;
+            };
+            let state_cl = state.clone();
+            let proxy_cl = proxy.clone();
+            rt.spawn(async move {
+                match load_sheet_workbook(&browser.api, !force).await {
+                    Ok(mut wb) => {
+                        let (songs_now, p_idx_now, cfg_now) = {
+                            let st = state_cl.lock().unwrap();
+                            (
+                                st.songs_by_dlc.values().flatten().cloned().collect::<Vec<_>>(),
+                                st.preview_index.clone(),
+                                st.cfg.clone(),
+                            )
+                        };
+                        rematch_sheet_with_songs_and_index(
+                            &mut wb,
+                            &songs_now,
+                            &p_idx_now,
+                            &cfg_now,
+                        );
+                        if let Ok(mut st) = state_cl.lock() {
+                            st.sheet_workbook = Some(wb.clone());
+                        }
+                        emit(
+                            &proxy_cl,
+                            serde_json::json!({
+                                "type": "sheet_loaded",
+                                "workbook": wb,
+                            }),
+                        );
+                    }
+                    Err(e) => {
+                        emit_log(&proxy_cl, "warn", format!("Sheet load failed: {e}"));
+                        emit(
+                            &proxy_cl,
+                            serde_json::json!({
+                                "type": "sheet_error",
+                                "error": e.to_string(),
+                            }),
+                        );
+                    }
+                }
+            });
+        }
+
+        "inspect_song_popup" => {
+            let row_index = msg.row_index;
+            let sheet_name = msg.sheet_name.clone();
+            let song_id = msg.song_id;
+            let song_code = msg.song_code.clone();
+            let title_en = msg.title_en.clone();
+            let title_kr = msg.title_kr.clone();
+            let dlc_label = msg.dlc.clone();
+            let artist = msg.artist.clone();
+            let matched_prefix = msg.matched_prefix.clone();
+            let matched_dlc = msg.matched_dlc.clone();
+            let matched_song_id = msg.matched_song_id.clone();
+
+            let (browser, out_dir, dlcs, songs_by_dlc, preview_index, eyecatch_map) = {
+                let st = state.lock().unwrap();
+                (
+                    st.browser.clone(),
+                    PathBuf::from(&st.cfg.output_dir),
+                    st.dlcs.clone(),
+                    st.songs_by_dlc.clone(),
+                    st.preview_index.clone(),
+                    st.eyecatch_map.clone(),
+                )
+            };
+
+            let Some(browser) = browser else {
+                emit(
+                    &proxy,
+                    serde_json::json!({
+                        "type": "song_popup_loaded",
+                        "in_stash": false,
+                        "row_index": row_index,
+                        "sheet_name": sheet_name,
+                        "song_id": song_id,
+                        "song_code": song_code,
+                        "title_en": title_en,
+                        "title_kr": title_kr,
+                        "dlc": dlc_label,
+                        "artist": artist,
+                        "chart_files": [],
+                        "preview_files": [],
+                    }),
+                );
+                return;
+            };
+
+            let state_cl = state.clone();
+            let proxy_cl = proxy.clone();
+            rt.spawn(async move {
+                let mut resolved_prefix = if !matched_prefix.trim().is_empty() {
+                    Some(normalise_prefix(&matched_prefix))
+                } else {
+                    None
+                };
+                let mut resolved_dlc = if !matched_dlc.trim().is_empty() {
+                    matched_dlc.clone()
+                } else {
+                    dlc_label.clone()
+                };
+                let mut cached_song: Option<Song> = None;
+
+                if let Some(sid) = song_id {
+                    'outer: for (dname, list) in &songs_by_dlc {
+                        for s in list {
+                            if s.song_id_num() == Some(sid) {
+                                resolved_prefix = Some(s.prefix.clone());
+                                resolved_dlc = dname.clone();
+                                cached_song = Some(s.clone());
+                                break 'outer;
+                            }
+                        }
+                    }
+                    if resolved_prefix.is_none() {
+                        if let Some((pfx, dlc_from_idx)) =
+                            infer_song_prefix_from_index(browser.cfg(), sid, &preview_index)
+                        {
+                            resolved_prefix = Some(pfx);
+                            if !dlc_from_idx.is_empty() {
+                                resolved_dlc = dlc_from_idx;
+                            }
+                        }
+                    }
+                    if resolved_prefix.is_none() && !dlc_label.trim().is_empty() {
+                        if let Some(dlc_obj) = find_matching_dlc(&dlcs, &dlc_label) {
+                            if let Ok(scanned) = browser.songs(&dlc_obj, false).await {
+                                if let Some(found) = scanned.iter().find(|s| s.song_id_num() == Some(sid)) {
+                                    resolved_prefix = Some(found.prefix.clone());
+                                    resolved_dlc = dlc_obj.name.clone();
+                                    cached_song = Some(found.clone());
+                                }
+                                let folders = {
+                                    let mut st = state_cl.lock().unwrap();
+                                    st.songs_by_dlc.insert(dlc_obj.name.clone(), scanned.clone());
+                                    st.folders_by_dlc
+                                        .get(&dlc_obj.name)
+                                        .cloned()
+                                        .unwrap_or_default()
+                                };
+                                emit_songs_loaded(
+                                    &browser,
+                                    &out_dir,
+                                    &dlc_obj,
+                                    &folders,
+                                    &scanned,
+                                    &preview_index,
+                                    &proxy_cl,
+                                );
+                            }
+                        }
+                    }
+                }
+
+                let Some(prefix) = resolved_prefix else {
+                    emit(
+                        &proxy_cl,
+                        serde_json::json!({
+                            "type": "song_popup_loaded",
+                            "in_stash": false,
+                            "row_index": row_index,
+                            "sheet_name": sheet_name,
+                            "song_id": song_id,
+                            "song_code": song_code,
+                            "title_en": title_en,
+                            "title_kr": title_kr,
+                            "dlc": dlc_label,
+                            "artist": artist,
+                            "matched_song_id": Option::<String>::None,
+                            "matched_dlc": Option::<String>::None,
+                            "matched_prefix": Option::<String>::None,
+                            "local": LocalSummary::missing(),
+                            "media": SongMediaKeys::default(),
+                            "dlc_eyecatch_key": dlc_eyecatch_key(browser.cfg(), &dlc_label, &eyecatch_map),
+                            "chart_files": [],
+                            "preview_files": [],
+                            "total_bytes": 0,
+                        }),
+                    );
+                    return;
+                };
+
+                let objs = browser.api.list_objects(&prefix).await.unwrap_or_default();
+                let total_bytes: u64 = objs.iter().map(|o| o.size).sum();
+                let song_title_fallback = name_from_key(&prefix).to_string();
+                let song_obj = cached_song.unwrap_or_else(|| {
+                    build_song_from_objs(&resolved_dlc, &song_title_fallback, &prefix, &objs)
+                });
+                let local = inspect_song(&browser, &out_dir, &song_obj);
+                let media =
+                    resolve_song_media(browser.cfg(), &song_obj, &preview_index, Some(&objs));
+                let dlc_eye = dlc_eyecatch_key(browser.cfg(), &song_obj.dlc, &eyecatch_map);
+                let all_files = serialize_song_files(&browser, &out_dir, &prefix, &objs);
+                let chart_files: Vec<serde_json::Value> = all_files
+                    .iter()
+                    .filter(|f| f["group"].as_str() != Some("preview"))
+                    .cloned()
+                    .collect();
+                let preview_files: Vec<serde_json::Value> = all_files
+                    .iter()
+                    .filter(|f| f["group"].as_str() == Some("preview"))
+                    .cloned()
+                    .collect();
+
+                emit(
+                    &proxy_cl,
+                    serde_json::json!({
+                        "type": "song_popup_loaded",
+                        "in_stash": true,
+                        "row_index": row_index,
+                        "sheet_name": sheet_name,
+                        "song_id": song_id,
+                        "song_code": song_code,
+                        "title_en": title_en,
+                        "title_kr": title_kr,
+                        "dlc": dlc_label,
+                        "artist": artist,
+                        "matched_song_id": if matched_song_id.is_empty() { song_obj.id() } else { matched_song_id },
+                        "matched_dlc": song_obj.dlc,
+                        "matched_prefix": prefix,
+                        "song": song_obj,
+                        "local": local,
+                        "media": media,
+                        "dlc_eyecatch_key": dlc_eye,
+                        "chart_files": chart_files,
+                        "preview_files": preview_files,
+                        "total_bytes": total_bytes,
+                    }),
+                );
+            });
+        }
+
+        "load_gears_assets" => {
+            let force = msg.force;
+            let (browser, out_dir, dlcs, folders_by_dlc, cached) = {
+                let st = state.lock().unwrap();
+                (
+                    st.browser.clone(),
+                    PathBuf::from(&st.cfg.output_dir),
+                    st.dlcs.clone(),
+                    st.folders_by_dlc.clone(),
+                    if !force && !st.gear_entries.is_empty() {
+                        Some(st.gear_entries.clone())
+                    } else {
+                        None
+                    },
+                )
+            };
+            if let Some(entries) = cached {
+                emit(
+                    &proxy,
+                    serde_json::json!({
+                        "type": "gears_assets_loaded",
+                        "entries": entries,
+                    }),
+                );
+                return;
+            }
+            let Some(browser) = browser else {
+                return;
+            };
+            let state_cl = state.clone();
+            let proxy_cl = proxy.clone();
+            rt.spawn(async move {
+                match load_gears_assets_full(&browser, &out_dir, &dlcs, &folders_by_dlc).await {
+                    Ok(entries) => {
+                        if let Ok(mut st) = state_cl.lock() {
+                            st.gear_entries = entries.clone();
+                        }
+                        emit(
+                            &proxy_cl,
+                            serde_json::json!({
+                                "type": "gears_assets_loaded",
+                                "entries": entries,
+                            }),
+                        );
+                    }
+                    Err(e) => {
+                        emit_log(&proxy_cl, "warn", format!("Failed loading Gears & Assets: {e}"));
+                    }
+                }
+            });
+        }
+
+        "inspect_gear" => {
+            let prefix = normalise_prefix(&msg.prefix);
+            let gear_id = msg.gear_id.clone();
+            let category = msg.category.clone();
+            let display_name = msg.display_name.clone();
+            let accent_color = msg.accent_color.clone();
+            let (browser, out_dir) = {
+                let st = state.lock().unwrap();
+                (st.browser.clone(), PathBuf::from(&st.cfg.output_dir))
+            };
+            let Some(browser) = browser else {
+                return;
+            };
+            let proxy_cl = proxy.clone();
+            rt.spawn(async move {
+                emit_gear_inspector(
+                    &browser,
+                    &out_dir,
+                    &proxy_cl,
+                    &prefix,
+                    &gear_id,
+                    &category,
+                    &display_name,
+                    &accent_color,
+                )
+                .await;
             });
         }
 
@@ -1212,14 +1792,25 @@ fn handle_ipc(
         }
 
         "open_path" => {
-            let root = {
+            let (root, resolved_rel) = {
                 let st = state.lock().unwrap();
-                PathBuf::from(&st.cfg.output_dir)
+                let rel = if !msg.rel_path.is_empty() {
+                    msg.rel_path.clone()
+                } else if !msg.prefix.is_empty() {
+                    if let Some(ref b) = st.browser {
+                        rel_to_slash(&b.local_rel_path(&msg.prefix))
+                    } else {
+                        String::new()
+                    }
+                } else {
+                    String::new()
+                };
+                (PathBuf::from(&st.cfg.output_dir), rel)
             };
-            let target = if msg.rel_path.is_empty() {
+            let target = if resolved_rel.is_empty() {
                 root.clone()
             } else {
-                let candidate = root.join(msg.rel_path.replace('/', std::path::MAIN_SEPARATOR_STR));
+                let candidate = root.join(resolved_rel.replace('/', std::path::MAIN_SEPARATOR_STR));
                 if candidate.exists() {
                     candidate
                 } else {
@@ -1293,7 +1884,7 @@ fn handle_ipc(
         }
 
         "start_download" => {
-            let (browser, mut cfg_snap, all_dlcs, songs_cache) = {
+            let (browser, mut cfg_snap, all_dlcs, songs_cache, folders_map, preview_index) = {
                 let mut st = state.lock().unwrap();
                 apply_msg_to_cfg(&mut st.cfg, &msg);
                 sync_browser_cfg(&mut st);
@@ -1303,6 +1894,8 @@ fn handle_ipc(
                     st.cfg.clone(),
                     st.dlcs.clone(),
                     st.songs_by_dlc.clone(),
+                    st.folders_by_dlc.clone(),
+                    st.preview_index.clone(),
                 )
             };
             if let Some(m_only) = msg.job_missing_only {
@@ -1311,6 +1904,7 @@ fn handle_ipc(
             let Some(browser) = browser else {
                 return;
             };
+            let out_dir_snap = PathBuf::from(&cfg_snap.output_dir);
 
             let action = msg.action.clone();
             let dlc_names = msg.dlc_names.clone();
@@ -1341,6 +1935,18 @@ fn handle_ipc(
                     match action.as_str() {
                         "songs" | "songs_mv" => {
                             let mut songs = explicit_songs;
+                            for s in &mut songs {
+                                if s.chart_prefix.is_none() {
+                                    if let Some(cached) = songs_cache.get(&s.dlc) {
+                                        if let Some(found) = cached
+                                            .iter()
+                                            .find(|x| x.prefix == s.prefix || x.title == s.title)
+                                        {
+                                            *s = found.clone();
+                                        }
+                                    }
+                                }
+                            }
                             let covered_dlcs: HashSet<String> =
                                 songs.iter().map(|s| s.dlc.clone()).collect();
                             for dlc in &picked_dlcs {
@@ -1353,6 +1959,19 @@ fn handle_ipc(
                                             st.songs_by_dlc
                                                 .insert(dlc.name.clone(), fetched.clone());
                                         }
+                                        let folders = folders_map
+                                            .get(&dlc.name)
+                                            .map(|v| v.as_slice())
+                                            .unwrap_or(&[]);
+                                        emit_songs_loaded(
+                                            &browser,
+                                            &out_dir_snap,
+                                            dlc,
+                                            folders,
+                                            &fetched,
+                                            &preview_index,
+                                            &proxy_cl,
+                                        );
                                         songs.extend(fetched);
                                     }
                                 }
@@ -1361,6 +1980,63 @@ fn handle_ipc(
                                 || cfg_snap.file_filter == "videos_only"
                                 || songs.iter().any(|s| !s.has_chart_folder());
                             Ok(DownloadPlan::songs_of(songs, whole))
+                        }
+                        "preview" => {
+                            let mut songs = explicit_songs;
+                            for s in &mut songs {
+                                if s.preview_prefix.is_none() {
+                                    if let Some(cached) = songs_cache.get(&s.dlc) {
+                                        if let Some(found) = cached
+                                            .iter()
+                                            .find(|x| x.prefix == s.prefix || x.title == s.title)
+                                        {
+                                            *s = found.clone();
+                                        }
+                                    }
+                                }
+                                if s.preview_prefix.is_none() && !s.prefix.is_empty() {
+                                    s.preview_prefix =
+                                        Some(format!("{}Preview/", normalise_prefix(&s.prefix)));
+                                    s.has_preview = true;
+                                }
+                            }
+                            let covered_dlcs: HashSet<String> =
+                                songs.iter().map(|s| s.dlc.clone()).collect();
+                            for dlc in &picked_dlcs {
+                                if !covered_dlcs.contains(&dlc.name) {
+                                    if let Some(cached) = songs_cache.get(&dlc.name) {
+                                        songs.extend(cached.clone());
+                                    } else {
+                                        let fetched = browser.songs(dlc, false).await?;
+                                        if let Ok(mut st) = state_cl.lock() {
+                                            st.songs_by_dlc
+                                                .insert(dlc.name.clone(), fetched.clone());
+                                        }
+                                        let folders = folders_map
+                                            .get(&dlc.name)
+                                            .map(|v| v.as_slice())
+                                            .unwrap_or(&[]);
+                                        emit_songs_loaded(
+                                            &browser,
+                                            &out_dir_snap,
+                                            dlc,
+                                            folders,
+                                            &fetched,
+                                            &preview_index,
+                                            &proxy_cl,
+                                        );
+                                        songs.extend(fetched);
+                                    }
+                                }
+                            }
+                            Ok(DownloadPlan::previews_of(songs))
+                        }
+                        "gear" => {
+                            if !explicit_files.is_empty() {
+                                Ok(DownloadPlan::files_of(explicit_files))
+                            } else {
+                                Ok(DownloadPlan::folders_of(prefixes))
+                            }
                         }
                         "assets" => Ok(DownloadPlan::assets_of(picked_dlcs)),
                         "dlc" => Ok(DownloadPlan::dlc_of(picked_dlcs, true)),
@@ -1844,11 +2520,39 @@ fn push_history(state: &Arc<Mutex<BackendState>>, entry: HistoryJob) {
     }
 }
 
-fn serialize_songs(browser: &StashBrowser, out_dir: &Path, songs: &[Song]) -> Vec<serde_json::Value> {
+fn emit_songs_loaded(
+    browser: &StashBrowser,
+    out_dir: &Path,
+    dlc: &Dlc,
+    folders: &[FolderInfo],
+    songs: &[Song],
+    preview_index: &HashMap<String, SongPreviewEntry>,
+    proxy: &EventLoopProxy<GuiEvent>,
+) {
+    let song_payloads = serialize_songs(browser, out_dir, songs, preview_index);
+    let dlc_local = inspect_dlc(browser, out_dir, dlc, folders, Some(songs));
+    emit(
+        proxy,
+        serde_json::json!({
+            "type": "songs_loaded",
+            "dlc_name": dlc.name,
+            "songs": song_payloads,
+            "dlc_local": dlc_local,
+        }),
+    );
+}
+
+fn serialize_songs(
+    browser: &StashBrowser,
+    out_dir: &Path,
+    songs: &[Song],
+    preview_index: &HashMap<String, SongPreviewEntry>,
+) -> Vec<serde_json::Value> {
     songs
         .iter()
         .map(|s| {
             let loc = inspect_song(browser, out_dir, s);
+            let media = resolve_song_media(browser.cfg(), s, preview_index, None);
             serde_json::json!({
                 "id": s.id(),
                 "dlc": s.dlc,
@@ -1856,12 +2560,466 @@ fn serialize_songs(browser: &StashBrowser, out_dir: &Path, songs: &[Song]) -> Ve
                 "prefix": s.prefix,
                 "chart_prefix": s.chart_prefix,
                 "chart_dir": s.chart_dir,
+                "preview_prefix": s.preview_prefix,
+                "has_preview": s.has_preview,
                 "has_chart": s.has_chart_folder(),
+                "song_id_num": s.song_id_num(),
                 "subfolders": s.subfolders,
                 "local": loc,
+                "media": media,
             })
         })
         .collect()
+}
+
+fn build_song_from_objs(dlc_name: &str, title: &str, prefix: &str, objs: &[RemoteObject]) -> Song {
+    let mut chart_prefix: Option<String> = None;
+    let mut chart_dir: Option<String> = None;
+    let mut preview_prefix: Option<String> = None;
+    let mut sub_set: HashSet<String> = HashSet::new();
+    let norm_p = normalise_prefix(prefix);
+
+    for obj in objs {
+        if let Some(rest) = obj.key.strip_prefix(&norm_p) {
+            if let Some((first, _)) = rest.split_once('/') {
+                if !first.is_empty() {
+                    sub_set.insert(first.to_string());
+                    let nk = norm_key(first);
+                    if chart_prefix.is_none()
+                        && (nk == "chartogg" || nk == "chartandogg" || nk == "chart")
+                    {
+                        chart_prefix = Some(format!("{norm_p}{first}/"));
+                        chart_dir = Some(first.to_string());
+                    } else if preview_prefix.is_none() && nk == "preview" {
+                        preview_prefix = Some(format!("{norm_p}{first}/"));
+                    }
+                }
+            }
+        }
+    }
+    let mut subfolders: Vec<String> = sub_set.into_iter().collect();
+    subfolders.sort_by(|a, b| natural_cmp(a, b));
+    let has_preview = preview_prefix.is_some();
+    let song_id_num = parse_song_id_num(title);
+    Song {
+        dlc: dlc_name.to_string(),
+        title: title.to_string(),
+        prefix: norm_p,
+        chart_prefix,
+        chart_dir,
+        subfolders,
+        song_id_num,
+        preview_prefix,
+        has_preview,
+    }
+}
+
+fn classify_song_file(rel: &str) -> (&'static str, &'static str) {
+    let lower = rel.to_ascii_lowercase();
+    let fname = name_from_key(&lower);
+    let group = if lower.starts_with("preview/") || lower.contains("/preview/") {
+        "preview"
+    } else if lower.starts_with("chart") || is_full_video_key(&lower) {
+        "chart"
+    } else {
+        "root"
+    };
+    let tag = if is_full_video_key(&lower) {
+        "MV"
+    } else if fname.ends_with(".pt") {
+        "CHART"
+    } else if fname.ends_with("_mv.bin") {
+        "BIN"
+    } else if fname == "eyecatch.png" {
+        "EYECATCH"
+    } else if fname.starts_with("song_pic_f_") && fname.ends_with(".png") {
+        "COVER"
+    } else if fname.ends_with(".png") || fname.ends_with(".jpg") || fname.ends_with(".webp") {
+        "IMG"
+    } else if fname.ends_with("_preview.ogg") || (group == "preview" && fname.ends_with(".ogg")) {
+        "OGG"
+    } else if fname.ends_with("_preview.webm") || fname.ends_with(".webm") {
+        "WEBM"
+    } else if fname.ends_with(".ogg") || fname.ends_with(".wav") || fname.ends_with(".mp3") {
+        "AUDIO"
+    } else if fname.ends_with(".json") {
+        "JSON"
+    } else {
+        "FILE"
+    };
+    (group, tag)
+}
+
+fn serialize_song_files(
+    browser: &StashBrowser,
+    out_dir: &Path,
+    prefix: &str,
+    objs: &[RemoteObject],
+) -> Vec<serde_json::Value> {
+    let mut out: Vec<serde_json::Value> = objs
+        .iter()
+        .filter(|o| !o.key.ends_with('/'))
+        .map(|o| {
+            let rel = rel_to_slash(&browser.local_rel_path(&o.key));
+            let display_name = o.key.strip_prefix(prefix).unwrap_or(&o.key).to_string();
+            let (group, tag) = classify_song_file(&display_name);
+            let st = inspect_remote_file(browser, out_dir, o);
+            serde_json::json!({
+                "key": o.key,
+                "name": name_from_key(&o.key),
+                "display_name": display_name,
+                "rel_path": rel,
+                "size": o.size,
+                "etag": o.etag,
+                "local": st.as_str(),
+                "group": group,
+                "tag": tag,
+                "matches_filter": browser.cfg().matches_file_filter(&o.key),
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        let ga = a["group"].as_str().unwrap_or("");
+        let gb = b["group"].as_str().unwrap_or("");
+        ga.cmp(gb).then_with(|| {
+            natural_cmp(
+                a["display_name"].as_str().unwrap_or(""),
+                b["display_name"].as_str().unwrap_or(""),
+            )
+        })
+    });
+    out
+}
+
+fn infer_song_prefix_from_index(
+    cfg: &Config,
+    song_id: u32,
+    preview_index: &HashMap<String, SongPreviewEntry>,
+) -> Option<(String, String)> {
+    let entry = preview_index.get(&song_id.to_string())?;
+    let sample = entry
+        .eyecatch
+        .as_deref()
+        .or(entry.cover.as_deref())
+        .or(entry.preview_ogg.as_deref())
+        .or(entry.preview_webm.as_deref())?;
+    let full = asset_key(cfg, sample);
+    let (song_base, _) = full.split_once("/Preview/").or_else(|| full.split_once("/preview/"))?;
+    let prefix = normalise_prefix(song_base);
+    let dlc_root = cfg.dlc_root_prefix();
+    let dlc = prefix
+        .strip_prefix(&dlc_root)
+        .unwrap_or(&prefix)
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .to_string();
+    Some((prefix, dlc))
+}
+
+fn find_matching_dlc(dlcs: &[Dlc], sheet_dlc: &str) -> Option<Dlc> {
+    let norm_sheet = norm_key(sheet_dlc);
+    let trimmed = norm_sheet.strip_suffix("pack").unwrap_or(&norm_sheet);
+    dlcs.iter()
+        .find(|d| {
+            let nd = norm_key(&d.name);
+            nd == norm_sheet || nd == trimmed
+        })
+        .cloned()
+}
+
+fn rematch_sheet_with_songs_and_index(
+    workbook: &mut SheetWorkbook,
+    songs: &[Song],
+    preview_index: &HashMap<String, SongPreviewEntry>,
+    cfg: &Config,
+) {
+    match_sheet_to_songs(workbook, songs);
+    for tab in &mut workbook.sheets {
+        for row in &mut tab.rows {
+            if row.matched_prefix.is_none() {
+                if let Some(sid) = row.song_id {
+                    if let Some((pfx, dlc_name)) =
+                        infer_song_prefix_from_index(cfg, sid, preview_index)
+                    {
+                        let title = name_from_key(&pfx).to_string();
+                        row.matched_prefix = Some(pfx);
+                        row.matched_dlc = Some(dlc_name.clone());
+                        row.matched_song_id = Some(format!("{dlc_name}/{title}"));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn classify_gear_file_tag(name: &str) -> &'static str {
+    let l = name.to_ascii_lowercase();
+    if l.ends_with(".json") {
+        "JSON"
+    } else if l.contains("judge") {
+        "JUDGE"
+    } else if l.contains("bg") || l.contains("background") {
+        "BG"
+    } else if l.contains("frame") || l.contains("line") {
+        "FRAME"
+    } else if l.contains("cue") {
+        "CUE"
+    } else if l.contains("score") || l.contains("slot") || l.contains("hud") {
+        "HUD"
+    } else if l.contains("note") {
+        "NOTE"
+    } else if l.contains("deco") || l.contains("char") {
+        "DECO"
+    } else if l.ends_with(".png") || l.ends_with(".jpg") || l.ends_with(".webp") {
+        "IMG"
+    } else {
+        "FILE"
+    }
+}
+
+async fn load_gears_assets_full(
+    browser: &StashBrowser,
+    output_dir: &Path,
+    dlcs: &[Dlc],
+    folders_by_dlc: &HashMap<String, Vec<FolderInfo>>,
+) -> crate::core::error::StashResult<Vec<GearAssetEntry>> {
+    let mut entries = load_gears_assets(browser, output_dir, dlcs, Some(folders_by_dlc)).await?;
+    let cfg = browser.cfg();
+    let index_key = asset_key(cfg, "Assets/LocalAssets/index.json");
+    if let Ok(resp) = browser.api.open_object(&index_key, 0).await {
+        if resp.status() == reqwest::StatusCode::OK || resp.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+            if let Ok(bytes) = resp.bytes().await {
+                if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                    if let Some(obj) = val.as_object() {
+                        let existing_prefixes: HashSet<String> =
+                            entries.iter().map(|e| e.prefix.clone()).collect();
+                        let mut seen = existing_prefixes;
+                        for (arr_key, cat_name, default_color) in [
+                            ("technikaSkins", "Technika Skins", "#4CA6FF"),
+                            ("technikaThemes", "Technika Themes", "#5AB2FF"),
+                        ] {
+                            if let Some(arr) = obj.get(arr_key).and_then(|v| v.as_array()) {
+                                for item in arr {
+                                    let raw_prefix = item
+                                        .get("prefix")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or_default();
+                                    if raw_prefix.is_empty() {
+                                        continue;
+                                    }
+                                    let prefix = normalise_prefix(&asset_key(cfg, raw_prefix));
+                                    if !seen.insert(prefix.clone()) {
+                                        continue;
+                                    }
+                                    let id = item
+                                        .get("id")
+                                        .and_then(|v| v.as_str())
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or_else(|| name_from_key(&prefix))
+                                        .to_string();
+                                    let display_name = item
+                                        .get("displayName")
+                                        .and_then(|v| v.as_str())
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or(&id)
+                                        .to_string();
+                                    let accent_color = item
+                                        .get("accentColor")
+                                        .and_then(|v| v.as_str())
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or(default_color)
+                                        .to_string();
+                                    let file_count = item
+                                        .get("fileCount")
+                                        .and_then(|v| v.as_u64())
+                                        .unwrap_or(0)
+                                        as usize;
+                                    let thumbnail_key = item
+                                        .get("previewLayerKey")
+                                        .and_then(|v| v.as_str())
+                                        .filter(|s| !s.trim().is_empty())
+                                        .map(|k| asset_key(cfg, k));
+                                    let local_status =
+                                        inspect_folder(browser, output_dir, &prefix, None);
+                                    entries.push(GearAssetEntry {
+                                        id,
+                                        display_name,
+                                        category: cat_name.to_string(),
+                                        accent_color,
+                                        file_count,
+                                        prefix,
+                                        thumbnail_key,
+                                        files: Vec::new(),
+                                        local_status,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    entries.sort_by(|a, b| {
+        a.category
+            .cmp(&b.category)
+            .then_with(|| natural_cmp(&a.display_name, &b.display_name))
+    });
+    Ok(entries)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn emit_gear_inspector(
+    browser: &StashBrowser,
+    out_dir: &Path,
+    proxy: &EventLoopProxy<GuiEvent>,
+    prefix: &str,
+    gear_id: &str,
+    category: &str,
+    display_name: &str,
+    accent_color: &str,
+) {
+    let rel_path = rel_to_slash(&browser.local_rel_path(prefix));
+    match browser.api.list_objects(prefix).await {
+        Ok(objs) => {
+            let total_bytes: u64 = objs.iter().map(|o| o.size).sum();
+            let local = inspect_folder(browser, out_dir, prefix, Some(total_bytes));
+
+            let mut resolved_display = display_name.to_string();
+            let mut resolved_accent = accent_color.to_string();
+            let mut modes: Vec<String> = Vec::new();
+            let mut preview_layers: Vec<String> = Vec::new();
+
+            let file_keys: HashSet<&str> = objs.iter().map(|o| o.key.as_str()).collect();
+            let manifest_obj = objs.iter().find(|o| {
+                let n = name_from_key(&o.key).to_ascii_lowercase();
+                n == "manifest.json" || n == "theme.json"
+            });
+
+            if let Some(m_obj) = manifest_obj {
+                if m_obj.size <= 512 * 1024 {
+                    if let Ok(resp) = browser.api.open_object(&m_obj.key, 0).await {
+                        if resp.status() == reqwest::StatusCode::OK || resp.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+                            if let Ok(bytes) = resp.bytes().await {
+                                if let Ok(val) =
+                                    serde_json::from_slice::<serde_json::Value>(&bytes)
+                                {
+                                    if let Some(dn) =
+                                        val.get("displayName").and_then(|v| v.as_str())
+                                    {
+                                        if !dn.is_empty() {
+                                            resolved_display = dn.to_string();
+                                        }
+                                    }
+                                    if let Some(ac) =
+                                        val.get("accentColor").and_then(|v| v.as_str())
+                                    {
+                                        if !ac.is_empty() {
+                                            resolved_accent = ac.to_string();
+                                        }
+                                    }
+                                    if let Some(m_obj) = val.get("modes").and_then(|v| v.as_object())
+                                    {
+                                        modes = m_obj.keys().cloned().collect();
+                                        modes.sort();
+                                    }
+                                    let push_rel = |rel: &str, out: &mut Vec<String>| {
+                                        let cand = format!("{prefix}{rel}");
+                                        if file_keys.contains(cand.as_str()) && !out.contains(&cand)
+                                        {
+                                            out.push(cand);
+                                        }
+                                    };
+                                    if let Some(bg_f) = val
+                                        .get("bg")
+                                        .and_then(|v| v.get("file"))
+                                        .and_then(|v| v.as_str())
+                                    {
+                                        push_rel(bg_f, &mut preview_layers);
+                                    }
+                                    if let Some(layers) =
+                                        val.get("frameLayers").and_then(|v| v.as_array())
+                                    {
+                                        for l in layers {
+                                            if let Some(f) =
+                                                l.get("file").and_then(|v| v.as_str())
+                                            {
+                                                push_rel(f, &mut preview_layers);
+                                            }
+                                        }
+                                    }
+                                    if let Some(jl_f) = val
+                                        .get("judgmentLine")
+                                        .and_then(|v| v.get("file"))
+                                        .and_then(|v| v.as_str())
+                                    {
+                                        push_rel(jl_f, &mut preview_layers);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if preview_layers.is_empty() {
+                for o in &objs {
+                    let lower = o.key.to_ascii_lowercase();
+                    if lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".webp") {
+                        preview_layers.push(o.key.clone());
+                        if preview_layers.len() >= 4 {
+                            break;
+                        }
+                    }
+                }
+            }
+
+            let files_json: Vec<serde_json::Value> = objs
+                .iter()
+                .filter(|o| !o.key.ends_with('/'))
+                .map(|o| {
+                    let rel = rel_to_slash(&browser.local_rel_path(&o.key));
+                    let disp = o.key.strip_prefix(prefix).unwrap_or(&o.key).to_string();
+                    let st = inspect_remote_file(browser, out_dir, o);
+                    serde_json::json!({
+                        "key": o.key,
+                        "name": name_from_key(&o.key),
+                        "display_name": disp,
+                        "rel_path": rel,
+                        "size": o.size,
+                        "etag": o.etag,
+                        "local": st.as_str(),
+                        "tag": classify_gear_file_tag(&disp),
+                        "matches_filter": browser.cfg().matches_file_filter(&o.key),
+                    })
+                })
+                .collect();
+
+            emit(
+                proxy,
+                serde_json::json!({
+                    "type": "inspector_loaded",
+                    "kind": "gear",
+                    "gear_id": gear_id,
+                    "category": category,
+                    "display_name": if resolved_display.is_empty() { name_from_key(prefix) } else { &resolved_display },
+                    "accent_color": if resolved_accent.is_empty() { "#7aa8e8" } else { &resolved_accent },
+                    "prefix": prefix,
+                    "rel_path": rel_path,
+                    "local": local,
+                    "folders": [],
+                    "files": files_json,
+                    "total_bytes": total_bytes,
+                    "preview_layers": preview_layers,
+                    "modes": modes,
+                }),
+            );
+        }
+        Err(e) => {
+            emit_log(proxy, "warn", format!("Gear inspector error: {e}"));
+        }
+    }
 }
 
 fn spawn_connect(
@@ -1880,6 +3038,10 @@ fn spawn_connect(
         st.dlcs.clear();
         st.folders_by_dlc.clear();
         st.songs_by_dlc.clear();
+        st.eyecatch_map = DlcEyecatchMap::default();
+        st.preview_index.clear();
+        st.sheet_workbook = None;
+        st.gear_entries.clear();
         (st.cfg.clone(), st.size_sem.clone(), cancel)
     };
 
@@ -1942,7 +3104,12 @@ fn spawn_connect(
         emit_status(&proxy, "busy", "Scanning DLCs...");
 
         let browser = StashBrowser::new(api);
-        let dlcs = match browser.dlcs(true).await {
+        let (dlcs_res, eyecatch_map, preview_index) = tokio::join!(
+            browser.dlcs(true),
+            fetch_dlc_eyecatch_map(&browser.api),
+            fetch_song_preview_index(&browser.api),
+        );
+        let dlcs = match dlcs_res {
             Ok(d) => d,
             Err(e) => {
                 emit_status(&proxy, "err", "Scan failed");
@@ -1960,7 +3127,19 @@ fn spawn_connect(
             let mut st = state.lock().unwrap();
             st.browser = Some(browser.clone());
             st.dlcs = dlcs.clone();
+            st.eyecatch_map = eyecatch_map.clone();
+            st.preview_index = preview_index.clone();
         }
+
+        emit(
+            &proxy,
+            serde_json::json!({
+                "type": "assets_meta_loaded",
+                "root_prefix": cfg.root_prefix,
+                "eyecatch_map": eyecatch_map,
+                "preview_index": preview_index,
+            }),
+        );
 
         let total = dlcs.len();
         let out_dir = PathBuf::from(&cfg.output_dir);
@@ -2007,6 +3186,7 @@ fn spawn_connect(
                 st.folders_by_dlc.insert(dlc.name.clone(), folders);
             }
 
+            let eyecatch_key = dlc_eyecatch_key(browser.cfg(), &dlc.name, &eyecatch_map);
             emit_status(
                 &proxy,
                 "busy",
@@ -2021,6 +3201,7 @@ fn spawn_connect(
                     "dlc": {
                         "name": dlc.name,
                         "prefix": dlc.prefix,
+                        "eyecatch_key": eyecatch_key,
                         "local": dlc_local,
                         "folders": folders_json,
                     }

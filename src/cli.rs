@@ -294,6 +294,9 @@ pub async fn run_selftest(cfg: &Config) -> i32 {
         chart_prefix: Some("djmax/By_DLC/Arcaea/Songs/Halcyon [222]/Chart and OGG/".to_string()),
         chart_dir: Some("Chart and OGG".to_string()),
         subfolders: vec!["Chart and OGG".to_string()],
+        song_id_num: Some(222),
+        preview_prefix: None,
+        has_preview: false,
     };
 
     let plans = [

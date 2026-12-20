@@ -598,3 +598,46 @@ pub fn delete_part_files(output_dir: &Path, target_rel: Option<&str>) -> StashRe
     }
     Ok(removed)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_preview_dir_does_not_trigger_chart_warning() {
+        let dir = std::env::temp_dir().join(format!(
+            "djmax_stash_lib_test_{}_{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let song_root = dir
+            .join("By_DLC")
+            .join("V Stage")
+            .join("Songs")
+            .join("atashidesu [850]");
+        let chart_dir = song_root.join("Chart and OGG");
+        let preview_dir = song_root.join("Preview");
+        std::fs::create_dir_all(&chart_dir).unwrap();
+        std::fs::create_dir_all(&preview_dir).unwrap();
+        std::fs::write(chart_dir.join("atashidesu.ogg"), b"OggS").unwrap();
+        std::fs::write(chart_dir.join("atashidesu_4b_nm.pt"), b"PTFF").unwrap();
+        std::fs::write(preview_dir.join("eyecatch.png"), b"PNG").unwrap();
+        std::fs::write(preview_dir.join("atashidesu_preview.webm"), b"WEBM").unwrap();
+
+        let chart_dirs = vec!["Chart and OGG".to_string()];
+        let report = audit_local_library(
+            None,
+            &dir,
+            &chart_dirs,
+            &[],
+            &HashMap::new(),
+            &HashMap::new(),
+        );
+        assert!(report.exists);
+        assert_eq!(report.total_files, 4);
+        assert!(report.chart_issues.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

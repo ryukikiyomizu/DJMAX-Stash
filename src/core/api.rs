@@ -437,7 +437,12 @@ impl StashApi {
     }
 
     pub async fn open_object(&self, key: &str, offset: u64) -> StashResult<Response> {
-        self.open_object_range(key, offset, None).await
+        if offset > 0 {
+            self.open_object_range(key, offset, None).await
+        } else {
+            let url = self.endpoint_url("/api/file", &[("key", key.to_string())])?;
+            self.send_with_retries(url, None).await
+        }
     }
 
     pub async fn open_object_range(
@@ -447,20 +452,15 @@ impl StashApi {
         end_inclusive: Option<u64>,
     ) -> StashResult<Response> {
         let url = self.endpoint_url("/api/file", &[("key", key.to_string())])?;
-        let extra = if start > 0 || end_inclusive.is_some() {
-            let mut h = HeaderMap::new();
-            let val = match end_inclusive {
-                Some(end) => format!("bytes={start}-{end}"),
-                None => format!("bytes={start}-"),
-            };
-            if let Ok(hv) = HeaderValue::from_str(&val) {
-                h.insert(RANGE, hv);
-            }
-            Some(h)
-        } else {
-            None
+        let mut h = HeaderMap::new();
+        let val = match end_inclusive {
+            Some(end) => format!("bytes={start}-{end}"),
+            None => format!("bytes={start}-"),
         };
-        self.send_with_retries(url, extra).await
+        if let Ok(hv) = HeaderValue::from_str(&val) {
+            h.insert(RANGE, hv);
+        }
+        self.send_with_retries(url, Some(h)).await
     }
 }
 
