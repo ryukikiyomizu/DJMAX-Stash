@@ -2627,7 +2627,7 @@
         <th class="sortable" style="width:260px;" data-sheetsort="title">Song Name (EN / KR)${sortArrow("title")}</th>
         <th class="sortable" style="width:130px;" data-sheetsort="dlc">DLC${sortArrow("dlc")}</th>
         <th class="sortable" style="width:136px;" data-sheetsort="artist">Artist${sortArrow("artist")}</th>
-        <th style="width:214px;">Stars (4B / 5B / 6B / 8B)</th>
+        <th style="width:214px;">Difficulty (4B / 5B / 6B / 8B)</th>
         <th class="sortable" style="width:126px;" data-sheetsort="r2">R2 Status${sortArrow("r2")}</th>
         <th style="width:216px;text-align:right;">Actions</th>
       </tr>
@@ -2639,14 +2639,27 @@
         const mx = extractSheetDifficultyMatrix(activeTab.headers, r.cells);
         const hasStars =
           mx.b4.stars !== null || mx.b5.stars !== null || mx.b6.stars !== null || mx.b8.stars !== null;
-        const starsHtml = hasStars
+        const modePeak = (m) => {
+          const vals = [m.nm, m.hd, m.mx, m.sc]
+            .map((v) => (v !== null ? Number(v) : NaN))
+            .filter((n) => Number.isFinite(n) && n > 0);
+          return vals.length ? Math.max(...vals) : null;
+        };
+        const modeTip = (label, m) =>
+          `${label}: NM ${m.nm ?? "—"} / HD ${m.hd ?? "—"} / MX ${m.mx ?? "—"} / SC ${m.sc ?? "—"}`;
+        const b4Val = hasStars ? mx.b4.stars : modePeak(mx.b4);
+        const b5Val = hasStars ? mx.b5.stars : modePeak(mx.b5);
+        const b6Val = hasStars ? mx.b6.stars : modePeak(mx.b6);
+        const b8Val = hasStars ? mx.b8.stars : modePeak(mx.b8);
+        const hasAnyDiff = b4Val !== null || b5Val !== null || b6Val !== null || b8Val !== null;
+        const starsHtml = hasAnyDiff
           ? `<div class="star-strip">
-              <span class="star-pill">4B <b>${escapeHtml(mx.b4.stars ?? "—")}</b></span>
-              <span class="star-pill">5B <b>${escapeHtml(mx.b5.stars ?? "—")}</b></span>
-              <span class="star-pill">6B <b>${escapeHtml(mx.b6.stars ?? "—")}</b></span>
-              <span class="star-pill">8B <b>${escapeHtml(mx.b8.stars ?? "—")}</b></span>
+              <span class="star-pill" title="${escapeHtml(modeTip("4B", mx.b4))}">4B <b>${escapeHtml(b4Val ?? "—")}</b></span>
+              <span class="star-pill" title="${escapeHtml(modeTip("5B", mx.b5))}">5B <b>${escapeHtml(b5Val ?? "—")}</b></span>
+              <span class="star-pill" title="${escapeHtml(modeTip("6B", mx.b6))}">6B <b>${escapeHtml(b6Val ?? "—")}</b></span>
+              <span class="star-pill" title="${escapeHtml(modeTip("8B", mx.b8))}">8B <b>${escapeHtml(b8Val ?? "—")}</b></span>
             </div>`
-          : `<span style="color:var(--fg-muted);font-family:var(--font-mono);font-size:11px;">No stars</span>`;
+          : `<span style="color:var(--fg-muted);font-family:var(--font-mono);font-size:11px;">No charts</span>`;
 
         const titleMain = r.title_en || r.title_kr || "(Untitled)";
         const showKr = r.title_kr && r.title_kr !== titleMain;
@@ -2775,17 +2788,19 @@
       : `<div class="song-card-fallback"><div class="mono-big">${escapeHtml(thumb.monogram || dlcMonogram(fakeSong.dlc))}</div><div class="mono-sub">${escapeHtml(fakeSong.dlc || "Unmatched")}</div></div>`;
 
     const mx = extractSheetDifficultyMatrix(state.modal.headers, row.cells);
+    const hasModalStars =
+      mx.b4.stars !== null || mx.b5.stars !== null || mx.b6.stars !== null || mx.b8.stars !== null;
     const fmtCell = (v, cls) =>
       v !== null ? `<span class="diff-chip ${cls}">${escapeHtml(v)}</span>` : '<span style="color:var(--fg-muted);">—</span>';
 
     const matrixHtml = `
       <table class="diff-matrix">
-        <thead><tr><th>Mode</th><th>Stars</th><th>NM</th><th>HD</th><th>MX</th><th>SC</th></tr></thead>
+        <thead><tr><th>Mode</th>${hasModalStars ? "<th>Stars</th>" : ""}<th>NM</th><th>HD</th><th>MX</th><th>SC</th></tr></thead>
         <tbody>
-          <tr><td><b>4B</b></td><td>${escapeHtml(mx.b4.stars ?? "—")}★</td><td>${fmtCell(mx.b4.nm, "nm")}</td><td>${fmtCell(mx.b4.hd, "hd")}</td><td>${fmtCell(mx.b4.mx, "mx")}</td><td>${fmtCell(mx.b4.sc, "sc")}</td></tr>
-          <tr><td><b>5B</b></td><td>${escapeHtml(mx.b5.stars ?? "—")}★</td><td>${fmtCell(mx.b5.nm, "nm")}</td><td>${fmtCell(mx.b5.hd, "hd")}</td><td>${fmtCell(mx.b5.mx, "mx")}</td><td>${fmtCell(mx.b5.sc, "sc")}</td></tr>
-          <tr><td><b>6B</b></td><td>${escapeHtml(mx.b6.stars ?? "—")}★</td><td>${fmtCell(mx.b6.nm, "nm")}</td><td>${fmtCell(mx.b6.hd, "hd")}</td><td>${fmtCell(mx.b6.mx, "mx")}</td><td>${fmtCell(mx.b6.sc, "sc")}</td></tr>
-          <tr><td><b>8B</b></td><td>${escapeHtml(mx.b8.stars ?? "—")}★</td><td>${fmtCell(mx.b8.nm, "nm")}</td><td>${fmtCell(mx.b8.hd, "hd")}</td><td>${fmtCell(mx.b8.mx, "mx")}</td><td>${fmtCell(mx.b8.sc, "sc")}</td></tr>
+          <tr><td><b>4B</b></td>${hasModalStars ? `<td>${escapeHtml(mx.b4.stars ?? "—")}★</td>` : ""}<td>${fmtCell(mx.b4.nm, "nm")}</td><td>${fmtCell(mx.b4.hd, "hd")}</td><td>${fmtCell(mx.b4.mx, "mx")}</td><td>${fmtCell(mx.b4.sc, "sc")}</td></tr>
+          <tr><td><b>5B</b></td>${hasModalStars ? `<td>${escapeHtml(mx.b5.stars ?? "—")}★</td>` : ""}<td>${fmtCell(mx.b5.nm, "nm")}</td><td>${fmtCell(mx.b5.hd, "hd")}</td><td>${fmtCell(mx.b5.mx, "mx")}</td><td>${fmtCell(mx.b5.sc, "sc")}</td></tr>
+          <tr><td><b>6B</b></td>${hasModalStars ? `<td>${escapeHtml(mx.b6.stars ?? "—")}★</td>` : ""}<td>${fmtCell(mx.b6.nm, "nm")}</td><td>${fmtCell(mx.b6.hd, "hd")}</td><td>${fmtCell(mx.b6.mx, "mx")}</td><td>${fmtCell(mx.b6.sc, "sc")}</td></tr>
+          <tr><td><b>8B</b></td>${hasModalStars ? `<td>${escapeHtml(mx.b8.stars ?? "—")}★</td>` : ""}<td>${fmtCell(mx.b8.nm, "nm")}</td><td>${fmtCell(mx.b8.hd, "hd")}</td><td>${fmtCell(mx.b8.mx, "mx")}</td><td>${fmtCell(mx.b8.sc, "sc")}</td></tr>
         </tbody>
       </table>
     `;
