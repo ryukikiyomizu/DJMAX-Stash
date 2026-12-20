@@ -2946,6 +2946,14 @@ async fn emit_gear_inspector(
             let mut modes: Vec<String> = Vec::new();
             let mut preview_layers: Vec<String> = Vec::new();
             let mut gear_manifest: Option<serde_json::Value> = None;
+            let mut gear_animations: Option<serde_json::Value> = None;
+
+            for o in &objs {
+                let n = name_from_key(&o.key).to_ascii_lowercase();
+                if n.ends_with(".webp") || n.ends_with(".gif") || n.ends_with(".mp4") {
+                    preview_layers.push(o.key.clone());
+                }
+            }
 
             let file_keys: HashSet<&str> = objs.iter().map(|o| o.key.as_str()).collect();
             let manifest_obj = objs.iter().find(|o| {
@@ -3020,6 +3028,26 @@ async fn emit_gear_inspector(
                 }
             }
 
+            if let Some(a_obj) = objs
+                .iter()
+                .find(|o| name_from_key(&o.key).eq_ignore_ascii_case("animations.json"))
+            {
+                if a_obj.size <= 2 * 1024 * 1024 {
+                    if let Ok(resp) = browser.api.open_object(&a_obj.key, 0).await {
+                        if resp.status() == reqwest::StatusCode::OK
+                            || resp.status() == reqwest::StatusCode::PARTIAL_CONTENT
+                        {
+                            if let Ok(bytes) = resp.bytes().await {
+                                if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes)
+                                {
+                                    gear_animations = Some(val);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             if preview_layers.is_empty() {
                 for o in &objs {
                     let lower = o.key.to_ascii_lowercase();
@@ -3071,6 +3099,7 @@ async fn emit_gear_inspector(
                     "preview_layers": preview_layers,
                     "modes": modes,
                     "gear_manifest": gear_manifest,
+                    "gear_animations": gear_animations,
                 }),
             );
         }

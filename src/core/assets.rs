@@ -264,18 +264,29 @@ struct RawLocalAssetItem {
     display_name: String,
     #[serde(default)]
     category: String,
-    #[serde(default, rename = "accentColor", alias = "accent_color")]
+    #[serde(default, rename = "accentColor", alias = "accent_color", alias = "accent")]
     accent_color: String,
     #[serde(default, rename = "fileCount", alias = "file_count")]
     file_count: usize,
-    #[serde(default)]
+    #[serde(default, alias = "path")]
     prefix: String,
-    #[serde(default, rename = "previewLayerKey", alias = "preview_layer_key", alias = "thumbnail_key", alias = "thumbnailKey")]
+    #[serde(default, rename = "previewLayerKey", alias = "preview_layer_key", alias = "thumbnail_key", alias = "thumbnailKey", alias = "thumb")]
     preview_layer_key: Option<String>,
     #[serde(default, rename = "previewType", alias = "preview_type")]
     preview_type: String,
     #[serde(default, rename = "previewLayers", alias = "preview_layers")]
     preview_layers: Vec<String>,
+}
+
+fn local_asset_key(cfg: &Config, rel: &str) -> String {
+    let clean = rel.trim_start_matches('/');
+    if clean.starts_with("Assets/")
+        || (!cfg.root_prefix.is_empty() && clean.starts_with(&cfg.root_prefix))
+    {
+        asset_key(cfg, clean)
+    } else {
+        asset_key(cfg, &format!("Assets/LocalAssets/{clean}"))
+    }
 }
 
 fn normalise_asset_category(raw: &str, prefix: &str) -> String {
@@ -289,6 +300,14 @@ fn normalise_asset_category(raw: &str, prefix: &str) -> String {
         "Judgements".to_string()
     } else if r.contains("note") || p.contains("/notes") {
         "Notes".to_string()
+    } else if r.contains("ui theme") || r == "uithemes" || p.contains("/uithemes") {
+        "UI Themes".to_string()
+    } else if r.contains("mode theme") || r == "modethemes" || p.contains("assets/themes/modes") {
+        "Mode Themes".to_string()
+    } else if r.contains("outgame") || r == "outgamevideos" || p.contains("assets/themes/outgame") {
+        "Outgame BGAs".to_string()
+    } else if r.contains("sfx") || r.contains("audio") || p.contains("assets/sfx") {
+        "SFX & Audio".to_string()
     } else if r.contains("technika theme") || r.contains("theme") || p.contains("technikathemes") {
         "Technika Themes".to_string()
     } else if r.contains("technika skin") || p.contains("respectv_technika") {
@@ -329,6 +348,13 @@ fn parse_local_assets_index(cfg: &Config, bytes: &[u8]) -> Option<Vec<RawLocalAs
         "themes",
         "technikaThemes",
         "technika_themes",
+        "uiThemes",
+        "ui_themes",
+        "modeThemes",
+        "mode_themes",
+        "outgameVideos",
+        "outgame_videos",
+        "sfx",
     ] {
         if let Some(arr) = obj.get(array_key).and_then(|v| v.as_array()) {
             let default_cat = match array_key {
@@ -338,6 +364,10 @@ fn parse_local_assets_index(cfg: &Config, bytes: &[u8]) -> Option<Vec<RawLocalAs
                 "judgements" => "Judgements",
                 "skins" | "technikaSkins" | "technika_skins" => "Technika Skins",
                 "themes" | "technikaThemes" | "technika_themes" => "Technika Themes",
+                "uiThemes" | "ui_themes" => "UI Themes",
+                "modeThemes" | "mode_themes" => "Mode Themes",
+                "outgameVideos" | "outgame_videos" => "Outgame BGAs",
+                "sfx" => "SFX & Audio",
                 _ => "RespectV Gears",
             };
             for item in arr {
@@ -387,7 +417,15 @@ pub async fn load_gears_assets(
                                 &format!("Assets/LocalAssets/RespectV/gears/{}/", raw.id),
                             ))
                         } else {
-                            normalise_prefix(&asset_key(cfg, &raw.prefix))
+                            let resolved = local_asset_key(cfg, &raw.prefix);
+                            if raw.prefix.ends_with(".mp4")
+                                || raw.prefix.ends_with(".ogg")
+                                || raw.prefix.ends_with(".json")
+                            {
+                                resolved
+                            } else {
+                                normalise_prefix(&resolved)
+                            }
                         };
                         let id = if raw.id.is_empty() {
                             name_from_key(&prefix).to_string()
@@ -409,12 +447,12 @@ pub async fn load_gears_assets(
                             .preview_layer_key
                             .as_deref()
                             .filter(|s| !s.trim().is_empty())
-                            .map(|k| asset_key(cfg, k));
+                            .map(|k| local_asset_key(cfg, k));
                         let preview_layers: Vec<String> = raw
                             .preview_layers
                             .iter()
                             .filter(|s| !s.trim().is_empty())
-                            .map(|k| asset_key(cfg, k))
+                            .map(|k| local_asset_key(cfg, k))
                             .collect();
                         let local_status = inspect_folder(browser, output_dir, &prefix, None);
 

@@ -580,6 +580,7 @@
           st.inspector.previewLayers = ev.preview_layers || [];
           st.inspector.modes = ev.modes || [];
           st.inspector.gearManifest = ev.gear_manifest || null;
+          st.inspector.gearAnimations = ev.gear_animations || null;
         }
         break;
       }
@@ -1802,11 +1803,14 @@
     if (c.includes("coolbomb")) return "coolbomb";
     if (c.includes("combo")) return "combo";
     if (c.includes("judgement") || c.includes("judgment")) return "judgement";
+    if (c.includes("mode theme")) return "mode_theme";
+    if (c.includes("outgame") || c.includes("bga")) return "video";
+    if (c.includes("sfx") || c.includes("audio")) return "audio";
+    if (c.includes("ui theme")) return "ui_theme";
     if (c.includes("skin") || c.includes("theme")) return "skin";
     if (c.includes("note")) return "note";
     if (c.includes("font")) return "font";
     if (c.includes("emoticon")) return "emoticon";
-    if (c.includes("sfx")) return "sfx";
     if (c.includes("gear")) return "gear";
     return "asset";
   }
@@ -1820,6 +1824,76 @@
 
     if (layers.length === 0) {
       return `<div class="asset-stage-empty"><span>${escapeHtml(opts.category || "Asset")}</span><span style="color:${escapeHtml(accent)};">${opts.fileCount ? opts.fileCount + " files" : "No preview"}</span></div>`;
+    }
+
+    if (ptype === "gear_anim") {
+      const anims = layers.filter((k) => /\.(webp|gif)$/i.test(k));
+      const webps = anims.filter((k) => /\.webp$/i.test(k));
+      const clips = webps.length ? webps : anims;
+      const primary = clips[0] || layers[0];
+      if (isInsp && clips.length > 1) {
+        const btns = clips
+          .map((k, i) => {
+            const raw = k.split("/").pop().replace(/^anim_/i, "").replace(/\.(webp|gif)$/i, "");
+            return `<button type="button" class="btn btn-xs ${i === 0 ? "btn-accent" : ""}" data-anim-clip="${escapeHtml(buildAssetUrl(k))}">${escapeHtml(raw)}</button>`;
+          })
+          .join("");
+        return `<div class="asset-stage-single asset-stage-anim-wrap">
+          <img id="inspAnimImg" src="${escapeHtml(buildAssetUrl(primary))}" alt="${escapeHtml(title)}" />
+          <div class="anim-clip-bar">${btns}</div>
+        </div>`;
+      }
+      return `<div class="asset-stage-single">
+        <img src="${escapeHtml(buildAssetUrl(primary))}" alt="${escapeHtml(title)}" loading="lazy" />
+      </div>`;
+    }
+
+    if (ptype === "mode_theme") {
+      const mp4s = layers.filter((k) => /\.mp4$/i.test(k));
+      const webp = layers.find((k) => /\.(webp|gif)$/i.test(k)) || layers[0];
+      if (isInsp && mp4s.length) {
+        const btns = mp4s
+          .map((k, i) => {
+            const nm = k.split("/").pop().replace(/\.mp4$/i, "");
+            return `<button type="button" class="btn btn-xs ${i === 0 ? "btn-accent" : ""}" data-video-clip="${escapeHtml(buildAssetUrl(k))}">${escapeHtml(nm)}</button>`;
+          })
+          .join("");
+        return `<div class="asset-stage-single asset-stage-anim-wrap">
+          <video id="inspModeVideo" src="${escapeHtml(buildAssetUrl(mp4s[0]))}" autoplay loop muted playsinline controls style="width:100%;height:100%;object-fit:contain;"></video>
+          ${mp4s.length > 1 ? `<div class="anim-clip-bar">${btns}</div>` : ""}
+        </div>`;
+      }
+      return `<div class="asset-stage-single">
+        <img src="${escapeHtml(buildAssetUrl(webp))}" alt="${escapeHtml(title)}" loading="lazy" />
+      </div>`;
+    }
+
+    if (ptype === "video") {
+      const v = layers.find((k) => /\.(mp4|webm)$/i.test(k)) || layers[0];
+      if (isInsp) {
+        return `<div class="asset-stage-single">
+          <video src="${escapeHtml(buildAssetUrl(v))}" autoplay loop controls playsinline style="width:100%;height:100%;object-fit:contain;"></video>
+        </div>`;
+      }
+      return `<div class="asset-stage-empty"><span>OUTGAME BGA</span><span style="color:${escapeHtml(accent)};font-family:var(--font-mono);">MP4</span></div>`;
+    }
+
+    if (ptype === "audio") {
+      const a = layers[0];
+      if (isInsp) {
+        return `<div class="asset-stage-empty" style="gap:8px;padding:12px;">
+          <span style="color:${escapeHtml(accent)};font-family:var(--font-mono);">${escapeHtml(a.split("/").pop())}</span>
+          <audio controls autoplay src="${escapeHtml(buildAssetUrl(a))}" style="width:100%;height:34px;"></audio>
+        </div>`;
+      }
+      return `<div class="asset-stage-empty"><span>SFX / BGM</span><span style="color:${escapeHtml(accent)};font-family:var(--font-mono);">OGG</span></div>`;
+    }
+
+    if (ptype === "ui_theme") {
+      return `<div class="asset-stage-empty">
+        <span style="display:inline-block;width:36px;height:14px;border-radius:4px;background:${escapeHtml(accent)};border:1px solid var(--border);"></span>
+        <span style="color:${escapeHtml(accent)};font-family:var(--font-mono);">UI THEME</span>
+      </div>`;
     }
 
     if (ptype === "skin") {
@@ -1879,6 +1953,7 @@
           : [];
     state.inspector.previewAudioKey = gear.preview_audio_key || null;
     state.inspector.gearManifest = null;
+    state.inspector.gearAnimations = null;
     state.inspector.modes = [];
     state.inspector.local = gear.local_status || null;
     state.inspector.files = [];
@@ -2054,15 +2129,23 @@
       `;
     } else if (insp.kind === "gear") {
       const layers = insp.previewLayers || [];
+      const hasAnimClip =
+        insp.previewType === "gear_anim" &&
+        layers.some((k) => /\.(webp|gif)$/i.test(k));
       const builtHtml =
+        !hasAnimClip &&
         insp.gearManifest &&
         (insp.gearManifest.bg ||
           (Array.isArray(insp.gearManifest.frameLayers) && insp.gearManifest.frameLayers.length > 0))
           ? renderBuiltGearStage(insp.gearManifest, insp.prefix, 340, 210)
           : "";
+      const stageHeight =
+        hasAnimClip || insp.previewType === "mode_theme" || insp.previewType === "video"
+          ? "210px"
+          : "152px";
       const stageHtml = builtHtml
         ? builtHtml
-        : `<div class="gear-preview-stage" style="height:152px;border-radius:6px;border:1px solid var(--border);margin-bottom:10px;">
+        : `<div class="gear-preview-stage" style="height:${stageHeight};border-radius:6px;border:1px solid var(--border);margin-bottom:10px;">
             <div style="position:absolute;top:0;left:0;right:0;height:3px;background:${escapeHtml(insp.accentColor)};z-index:2;"></div>
             ${renderAssetPreviewStage({
               previewType: insp.previewType,
@@ -2078,6 +2161,15 @@
         ? `<audio controls preload="none" src="${escapeHtml(buildAssetUrl(insp.previewAudioKey))}" style="width:100%;height:32px;margin-top:8px;"></audio>`
         : "";
 
+      const animMeta = insp.gearAnimations;
+      const animClipsCnt =
+        animMeta && Array.isArray(animMeta.clips) ? animMeta.clips.length : 0;
+      const spriteAnimCnt =
+        animMeta && Array.isArray(animMeta.spriteAnimators) ? animMeta.spriteAnimators.length : 0;
+      const animSummary =
+        animClipsCnt || spriteAnimCnt
+          ? ` · ${animClipsCnt} clips / ${spriteAnimCnt} sprite anims`
+          : "";
       const modesStr =
         insp.modes && insp.modes.length ? ` · Modes: ${insp.modes.join(" / ")}` : "";
       const listHtml = insp.loading
@@ -2108,7 +2200,7 @@
             </div>
           </div>
           <div class="inspector-title">${escapeHtml(insp.title)} (${escapeHtml(insp.id || "")})</div>
-          <div class="inspector-sub">${insp.files.length} files${insp.totalBytes ? " · " + humanBytes(insp.totalBytes) : ""}${escapeHtml(modesStr)}</div>
+          <div class="inspector-sub">${insp.files.length} files${insp.totalBytes ? " · " + humanBytes(insp.totalBytes) : ""}${escapeHtml(modesStr)}${escapeHtml(animSummary)}</div>
           <div class="inspector-path">${escapeHtml(insp.prefix)}</div>
         </div>
         <div class="inspector-files-wrap">
@@ -2866,6 +2958,10 @@
       "Judgements",
       "Technika Skins",
       "Technika Themes",
+      "UI Themes",
+      "Mode Themes",
+      "Outgame BGAs",
+      "SFX & Audio",
       "DLC In-Game Gears",
     ];
     const cats = [...baseCats];
@@ -3661,6 +3757,29 @@
           output_dir: $("inpOutputDir").value.trim(),
           workers: parseInt($("selWorkers").value, 10) || 6,
         });
+        return;
+      }
+
+      const animClipBtn = e.target.closest("[data-anim-clip]");
+      if (animClipBtn) {
+        const img = $("inspAnimImg");
+        if (img) img.src = animClipBtn.dataset.animClip;
+        animClipBtn
+          .parentElement.querySelectorAll("[data-anim-clip]")
+          .forEach((b) => b.classList.toggle("btn-accent", b === animClipBtn));
+        return;
+      }
+
+      const videoClipBtn = e.target.closest("[data-video-clip]");
+      if (videoClipBtn) {
+        const vid = $("inspModeVideo");
+        if (vid) {
+          vid.src = videoClipBtn.dataset.videoClip;
+          vid.play().catch(() => {});
+        }
+        videoClipBtn
+          .parentElement.querySelectorAll("[data-video-clip]")
+          .forEach((b) => b.classList.toggle("btn-accent", b === videoClipBtn));
         return;
       }
 

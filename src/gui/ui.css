@@ -1889,6 +1889,27 @@ table.sheet-table .sheet-freeze-3 {
   object-fit: contain;
   display: block;
 }
+.asset-stage-anim-wrap {
+  position: relative;
+  flex-direction: column;
+  padding: 6px;
+}
+.asset-stage-anim-wrap img {
+  max-height: calc(100% - 28px);
+}
+.anim-clip-bar {
+  position: absolute;
+  bottom: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  gap: 4px;
+  background: rgba(12, 14, 18, 0.82);
+  padding: 3px 5px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  z-index: 3;
+}
 .asset-stage-skin {
   position: relative;
   width: 100%;
