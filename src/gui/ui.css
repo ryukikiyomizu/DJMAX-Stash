@@ -1630,8 +1630,102 @@ table.sheet-table tbody td {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-table.sheet-table tbody tr:hover { background: var(--bg-hover); }
-table.sheet-table tbody tr.row-not-in-r2 { background: rgba(221, 137, 141, 0.03); }
+#view-sheet {
+  --sheet-row-even: rgba(255, 255, 255, 0.028);
+  --sheet-row-hover: rgba(255, 255, 255, 0.065);
+  --sheet-group-alt: rgba(255, 255, 255, 0.022);
+  --sheet-group-alt-even: rgba(255, 255, 255, 0.048);
+  --sheet-nm: var(--diff-nm);
+  --sheet-hd: var(--diff-hd);
+  --sheet-mx: var(--diff-mx);
+  --sheet-sc: var(--diff-sc);
+  --sheet-nm-bg: rgba(107, 196, 156, 0.08);
+  --sheet-hd-bg: rgba(227, 179, 92, 0.08);
+  --sheet-mx-bg: rgba(224, 123, 127, 0.08);
+  --sheet-sc-bg: rgba(180, 139, 242, 0.10);
+}
+#view-sheet[data-sheet-palette="midnight"] {
+  --sheet-row-even: rgba(96, 140, 255, 0.055);
+  --sheet-row-hover: rgba(110, 156, 255, 0.11);
+  --sheet-group-alt: rgba(74, 118, 232, 0.045);
+  --sheet-group-alt-even: rgba(74, 118, 232, 0.095);
+  --sheet-nm: #7ad7c8;
+  --sheet-hd: #8fb8ff;
+  --sheet-mx: #f095b8;
+  --sheet-sc: #c69eff;
+  --sheet-nm-bg: rgba(122, 215, 200, 0.09);
+  --sheet-hd-bg: rgba(143, 184, 255, 0.09);
+  --sheet-mx-bg: rgba(240, 149, 184, 0.09);
+  --sheet-sc-bg: rgba(198, 158, 255, 0.12);
+}
+#view-sheet[data-sheet-palette="forest"] {
+  --sheet-row-even: rgba(88, 184, 132, 0.055);
+  --sheet-row-hover: rgba(88, 184, 132, 0.105);
+  --sheet-group-alt: rgba(74, 160, 114, 0.04);
+  --sheet-group-alt-even: rgba(74, 160, 114, 0.09);
+  --sheet-nm: #7fd49e;
+  --sheet-hd: #d9c878;
+  --sheet-mx: #e69573;
+  --sheet-sc: #b8a8f5;
+  --sheet-nm-bg: rgba(127, 212, 158, 0.09);
+  --sheet-hd-bg: rgba(217, 200, 120, 0.09);
+  --sheet-mx-bg: rgba(230, 149, 115, 0.09);
+  --sheet-sc-bg: rgba(184, 168, 245, 0.12);
+}
+#view-sheet[data-sheet-palette="warm"] {
+  --sheet-row-even: rgba(235, 168, 102, 0.055);
+  --sheet-row-hover: rgba(235, 168, 102, 0.11);
+  --sheet-group-alt: rgba(214, 146, 86, 0.042);
+  --sheet-group-alt-even: rgba(214, 146, 86, 0.09);
+  --sheet-nm: #98cf90;
+  --sheet-hd: #f0bd6e;
+  --sheet-mx: #eb8476;
+  --sheet-sc: #d89be8;
+  --sheet-nm-bg: rgba(152, 207, 144, 0.09);
+  --sheet-hd-bg: rgba(240, 189, 110, 0.09);
+  --sheet-mx-bg: rgba(235, 132, 118, 0.09);
+  --sheet-sc-bg: rgba(216, 155, 232, 0.12);
+}
+#view-sheet[data-sheet-palette="contrast"] {
+  --sheet-row-even: rgba(255, 255, 255, 0.065);
+  --sheet-row-hover: rgba(255, 255, 255, 0.12);
+  --sheet-group-alt: rgba(255, 255, 255, 0.045);
+  --sheet-group-alt-even: rgba(255, 255, 255, 0.105);
+  --sheet-nm: #5ce6a0;
+  --sheet-hd: #ffd15c;
+  --sheet-mx: #ff7b82;
+  --sheet-sc: #c999ff;
+  --sheet-nm-bg: rgba(92, 230, 160, 0.12);
+  --sheet-hd-bg: rgba(255, 209, 92, 0.12);
+  --sheet-mx-bg: rgba(255, 123, 130, 0.12);
+  --sheet-sc-bg: rgba(201, 153, 255, 0.16);
+}
+#view-sheet[data-sheet-palette="mono"] {
+  --sheet-row-even: rgba(255, 255, 255, 0.038);
+  --sheet-row-hover: rgba(255, 255, 255, 0.085);
+  --sheet-group-alt: rgba(255, 255, 255, 0.028);
+  --sheet-group-alt-even: rgba(255, 255, 255, 0.065);
+  --sheet-nm: #b5bcc7;
+  --sheet-hd: #d2d8e0;
+  --sheet-mx: #eef1f5;
+  --sheet-sc: #ffffff;
+  --sheet-nm-bg: rgba(255, 255, 255, 0.03);
+  --sheet-hd-bg: rgba(255, 255, 255, 0.05);
+  --sheet-mx-bg: rgba(255, 255, 255, 0.08);
+  --sheet-sc-bg: rgba(255, 255, 255, 0.14);
+}
+table.sheet-table tbody tr:nth-child(even) { background: var(--sheet-row-even); }
+table.sheet-table tbody tr:hover { background: var(--sheet-row-hover); }
+table.sheet-table tbody tr.row-not-in-r2 { background: rgba(221, 137, 141, 0.035); }
+table.sheet-table tbody tr.row-not-in-r2:nth-child(even) { background: rgba(221, 137, 141, 0.065); }
+table.sheet-table tbody tr.row-not-in-r2:hover { background: var(--sheet-row-hover); }
+table.sheet-table th.diff-group-alt,
+table.sheet-table td.diff-group-alt { background: var(--sheet-group-alt); }
+table.sheet-table tbody tr:nth-child(even) td.diff-group-alt { background: var(--sheet-group-alt-even); }
+#view-sheet table.sheet-table td.diff-col .diff-chip.nm { color: var(--sheet-nm); background: var(--sheet-nm-bg); border-color: color-mix(in srgb, var(--sheet-nm) 28%, transparent); }
+#view-sheet table.sheet-table td.diff-col .diff-chip.hd { color: var(--sheet-hd); background: var(--sheet-hd-bg); border-color: color-mix(in srgb, var(--sheet-hd) 28%, transparent); }
+#view-sheet table.sheet-table td.diff-col .diff-chip.mx { color: var(--sheet-mx); background: var(--sheet-mx-bg); border-color: color-mix(in srgb, var(--sheet-mx) 28%, transparent); }
+#view-sheet table.sheet-table td.diff-col .diff-chip.sc { color: var(--sheet-sc); background: var(--sheet-sc-bg); border-color: color-mix(in srgb, var(--sheet-sc) 35%, transparent); }
 
 .star-strip {
   display: inline-flex;

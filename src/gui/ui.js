@@ -354,6 +354,7 @@
       activeSheetTab: "Songs",
       sheetDlcFilter: "",
       sheetR2Filter: "all",
+      sheetPalette: "default",
       sheetSortKey: "id",
       sheetSortAsc: true,
 
@@ -2621,22 +2622,22 @@
       state.sheetSortKey === k ? (state.sheetSortAsc ? " ▲" : " ▼") : "";
 
     const diffCols = [
-      { key: "b4", sub: "nm", label: "4B NM", cls: "nm", groupStart: true },
-      { key: "b4", sub: "hd", label: "4B HD", cls: "hd", groupStart: false },
-      { key: "b4", sub: "mx", label: "4B MX", cls: "mx", groupStart: false },
-      { key: "b4", sub: "sc", label: "4B SC", cls: "sc", groupStart: false },
-      { key: "b5", sub: "nm", label: "5B NM", cls: "nm", groupStart: true },
-      { key: "b5", sub: "hd", label: "5B HD", cls: "hd", groupStart: false },
-      { key: "b5", sub: "mx", label: "5B MX", cls: "mx", groupStart: false },
-      { key: "b5", sub: "sc", label: "5B SC", cls: "sc", groupStart: false },
-      { key: "b6", sub: "nm", label: "6B NM", cls: "nm", groupStart: true },
-      { key: "b6", sub: "hd", label: "6B HD", cls: "hd", groupStart: false },
-      { key: "b6", sub: "mx", label: "6B MX", cls: "mx", groupStart: false },
-      { key: "b6", sub: "sc", label: "6B SC", cls: "sc", groupStart: false },
-      { key: "b8", sub: "nm", label: "8B NM", cls: "nm", groupStart: true },
-      { key: "b8", sub: "hd", label: "8B HD", cls: "hd", groupStart: false },
-      { key: "b8", sub: "mx", label: "8B MX", cls: "mx", groupStart: false },
-      { key: "b8", sub: "sc", label: "8B SC", cls: "sc", groupStart: false },
+      { key: "b4", sub: "nm", label: "4B NM", cls: "nm", groupStart: true, groupAlt: false },
+      { key: "b4", sub: "hd", label: "4B HD", cls: "hd", groupStart: false, groupAlt: false },
+      { key: "b4", sub: "mx", label: "4B MX", cls: "mx", groupStart: false, groupAlt: false },
+      { key: "b4", sub: "sc", label: "4B SC", cls: "sc", groupStart: false, groupAlt: false },
+      { key: "b5", sub: "nm", label: "5B NM", cls: "nm", groupStart: true, groupAlt: true },
+      { key: "b5", sub: "hd", label: "5B HD", cls: "hd", groupStart: false, groupAlt: true },
+      { key: "b5", sub: "mx", label: "5B MX", cls: "mx", groupStart: false, groupAlt: true },
+      { key: "b5", sub: "sc", label: "5B SC", cls: "sc", groupStart: false, groupAlt: true },
+      { key: "b6", sub: "nm", label: "6B NM", cls: "nm", groupStart: true, groupAlt: false },
+      { key: "b6", sub: "hd", label: "6B HD", cls: "hd", groupStart: false, groupAlt: false },
+      { key: "b6", sub: "mx", label: "6B MX", cls: "mx", groupStart: false, groupAlt: false },
+      { key: "b6", sub: "sc", label: "6B SC", cls: "sc", groupStart: false, groupAlt: false },
+      { key: "b8", sub: "nm", label: "8B NM", cls: "nm", groupStart: true, groupAlt: true },
+      { key: "b8", sub: "hd", label: "8B HD", cls: "hd", groupStart: false, groupAlt: true },
+      { key: "b8", sub: "mx", label: "8B MX", cls: "mx", groupStart: false, groupAlt: true },
+      { key: "b8", sub: "sc", label: "8B SC", cls: "sc", groupStart: false, groupAlt: true },
     ];
 
     head.innerHTML = `
@@ -2646,7 +2647,7 @@
         <th class="sortable" style="width:230px;" data-sheetsort="title">Song Name (EN / KR)${sortArrow("title")}</th>
         <th class="sortable" style="width:120px;" data-sheetsort="dlc">DLC${sortArrow("dlc")}</th>
         <th class="sortable" style="width:120px;" data-sheetsort="artist">Artist${sortArrow("artist")}</th>
-        ${diffCols.map((c) => `<th class="diff-col ${c.groupStart ? "diff-group-start" : ""}" style="width:44px;">${c.label}</th>`).join("")}
+        ${diffCols.map((c) => `<th class="diff-col ${c.groupStart ? "diff-group-start" : ""} ${c.groupAlt ? "diff-group-alt" : ""}" style="width:44px;">${c.label}</th>`).join("")}
         <th class="sortable" style="width:122px;" data-sheetsort="r2">R2 Status${sortArrow("r2")}</th>
         <th style="width:206px;text-align:right;">Actions</th>
       </tr>
@@ -2663,7 +2664,7 @@
               val !== null
                 ? `<span class="diff-chip ${c.cls}">${escapeHtml(val)}</span>`
                 : '<span style="color:var(--fg-muted);">—</span>';
-            return `<td class="diff-col ${c.groupStart ? "diff-group-start" : ""}">${inner}</td>`;
+            return `<td class="diff-col ${c.groupStart ? "diff-group-start" : ""} ${c.groupAlt ? "diff-group-alt" : ""}">${inner}</td>`;
           })
           .join("");
 
@@ -3939,6 +3940,31 @@
       state.sheetR2Filter = e.target.value;
       renderSheet();
     });
+    const applySheetPalette = (palette) => {
+      const val = palette || "default";
+      state.sheetPalette = val;
+      const view = $("view-sheet");
+      if (view) view.dataset.sheetPalette = val;
+      const sel = $("sheetPaletteSelect");
+      if (sel) sel.value = val;
+      try {
+        if (typeof localStorage !== "undefined") {
+          localStorage.setItem("djmax_stash_sheet_palette", val);
+        }
+      } catch (_) {}
+    };
+    try {
+      const savedPal =
+        typeof localStorage !== "undefined" ? localStorage.getItem("djmax_stash_sheet_palette") : null;
+      applySheetPalette(savedPal || state.sheetPalette);
+    } catch (_) {
+      applySheetPalette(state.sheetPalette);
+    }
+    if ($("sheetPaletteSelect")) {
+      $("sheetPaletteSelect").addEventListener("change", (e) => {
+        applySheetPalette(e.target.value);
+      });
+    }
     $("sheetTabs").addEventListener("click", (e) => {
       const tabBtn = e.target.closest("[data-sheet-tab]");
       if (!tabBtn) return;
