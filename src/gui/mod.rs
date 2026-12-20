@@ -2850,11 +2850,66 @@ async fn load_gears_assets_full(
                                         file_count,
                                         prefix,
                                         thumbnail_key,
+                                        preview_type: "skin".to_string(),
+                                        preview_layers: Vec::new(),
+                                        preview_audio_key: None,
                                         files: Vec::new(),
                                         local_status,
                                     });
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Also load Assets/Organized/index.json (Gears, Notes, Skins, Fonts, Emoticons, UI, VFX, etc.)
+    let org_key = asset_key(cfg, "Assets/Organized/index.json");
+    if let Ok(resp) = browser.api.open_object(&org_key, 0).await {
+        if resp.status() == reqwest::StatusCode::OK || resp.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+            if let Ok(bytes) = resp.bytes().await {
+                if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                    if let Some(arr) = val.get("items").and_then(|v| v.as_array()) {
+                        let mut seen: HashSet<String> = entries.iter().map(|e| e.prefix.clone()).collect();
+                        for item in arr {
+                            let raw_prefix = item.get("prefix").and_then(|v| v.as_str()).unwrap_or_default();
+                            if raw_prefix.is_empty() {
+                                continue;
+                            }
+                            let prefix = normalise_prefix(&asset_key(cfg, raw_prefix));
+                            if !seen.insert(prefix.clone()) {
+                                continue;
+                            }
+                            let id = item.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or_else(|| name_from_key(&prefix)).to_string();
+                            let display_name = item.get("displayName").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or(&id).to_string();
+                            let category = item.get("category").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("Assets").to_string();
+                            let preview_type = item.get("previewType").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                            let accent_color = item.get("accentColor").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("#4EA8DE").to_string();
+                            let file_count = item.get("fileCount").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                            let thumbnail_key = item.get("thumbnailKey").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()).map(|k| asset_key(cfg, k));
+                            let preview_audio_key = item.get("previewAudioKey").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()).map(|k| asset_key(cfg, k));
+                            let preview_layers: Vec<String> = item
+                                .get("previewLayers")
+                                .and_then(|v| v.as_array())
+                                .map(|a| a.iter().filter_map(|x| x.as_str()).map(|k| asset_key(cfg, k)).collect())
+                                .unwrap_or_default();
+                            let local_status = inspect_folder(browser, output_dir, &prefix, None);
+                            entries.push(GearAssetEntry {
+                                id,
+                                display_name,
+                                category,
+                                accent_color,
+                                file_count,
+                                prefix,
+                                thumbnail_key,
+                                preview_type,
+                                preview_layers,
+                                preview_audio_key,
+                                files: Vec::new(),
+                                local_status,
+                            });
                         }
                     }
                 }

@@ -246,6 +246,12 @@ pub struct GearAssetEntry {
     pub file_count: usize,
     pub prefix: String,
     pub thumbnail_key: Option<String>,
+    #[serde(default)]
+    pub preview_type: String,
+    #[serde(default)]
+    pub preview_layers: Vec<String>,
+    #[serde(default)]
+    pub preview_audio_key: Option<String>,
     pub files: Vec<AssetFileEntry>,
     pub local_status: LocalSummary,
 }
@@ -398,6 +404,9 @@ pub async fn load_gears_assets(
                             file_count: raw.file_count,
                             prefix,
                             thumbnail_key,
+                            preview_type: String::new(),
+                            preview_layers: Vec::new(),
+                            preview_audio_key: None,
                             files: Vec::new(),
                             local_status,
                         });
@@ -432,6 +441,9 @@ pub async fn load_gears_assets(
                                             file_count: 0,
                                             prefix: gd,
                                             thumbnail_key: None,
+                                            preview_type: "gear".to_string(),
+                                            preview_layers: Vec::new(),
+                                            preview_audio_key: None,
                                             files: Vec::new(),
                                             local_status,
                                         });
@@ -447,6 +459,9 @@ pub async fn load_gears_assets(
                                     file_count: 0,
                                     prefix: rvf,
                                     thumbnail_key: None,
+                                    preview_type: "note".to_string(),
+                                    preview_layers: Vec::new(),
+                                    preview_audio_key: None,
                                     files: Vec::new(),
                                     local_status,
                                 });
@@ -463,6 +478,9 @@ pub async fn load_gears_assets(
                         file_count: 0,
                         prefix: folder,
                         thumbnail_key: None,
+                        preview_type: "skin".to_string(),
+                        preview_layers: Vec::new(),
+                        preview_audio_key: None,
                         files: Vec::new(),
                         local_status,
                     });
@@ -479,6 +497,9 @@ pub async fn load_gears_assets(
                                 file_count: 0,
                                 prefix: td,
                                 thumbnail_key: None,
+                                preview_type: "skin".to_string(),
+                                preview_layers: Vec::new(),
+                                preview_audio_key: None,
                                 files: Vec::new(),
                                 local_status,
                             });
@@ -515,6 +536,9 @@ pub async fn load_gears_assets(
                 file_count: 0,
                 prefix: gear_prefix,
                 thumbnail_key: None,
+                preview_type: "gear".to_string(),
+                preview_layers: Vec::new(),
+                preview_audio_key: None,
                 files: Vec::new(),
                 local_status,
             });

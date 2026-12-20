@@ -1269,7 +1269,7 @@
           )
         );
 
-      const assetFolders = dlc.folders.filter((f) => !f.is_song_container);
+      const assetFolders = dlc.folders.filter((f) => !f.is_song_container && !/^gears?$/i.test(f.name));
       const matchingFolders = assetFolders
         .filter((f) => {
           const fHit = !needle || dlcNameHit || f.name.toLowerCase().includes(needle);
@@ -1691,6 +1691,56 @@
     });
   }
 
+  function inferAssetPreviewType(category) {
+    const c = String(category || "").toLowerCase();
+    if (c.includes("skin") || c.includes("theme")) return "skin";
+    if (c.includes("note")) return "note";
+    if (c.includes("font")) return "font";
+    if (c.includes("emoticon")) return "emoticon";
+    if (c.includes("sfx")) return "sfx";
+    if (c.includes("gear")) return "gear";
+    return "asset";
+  }
+
+  function renderAssetPreviewStage(opts) {
+    const ptype = opts.previewType || inferAssetPreviewType(opts.category);
+    const layers = (opts.layers || []).filter(Boolean);
+    const title = opts.title || "";
+    const accent = opts.accentColor || "#4EA8DE";
+    const isInsp = Boolean(opts.isInspector);
+
+    if (layers.length === 0) {
+      return `<div class="asset-stage-empty"><span>${escapeHtml(opts.category || "Asset")}</span><span style="color:${escapeHtml(accent)};">${opts.fileCount ? opts.fileCount + " files" : "No preview"}</span></div>`;
+    }
+
+    if (ptype === "skin") {
+      const bgUrl = buildAssetUrl(layers[0]);
+      const logoUrl = layers.length > 1 ? buildAssetUrl(layers[1]) : "";
+      return `<div class="asset-stage-skin">
+        <img class="skin-bg" src="${escapeHtml(bgUrl)}" alt="${escapeHtml(title)}" loading="lazy" />
+        ${logoUrl ? `<img class="skin-logo" src="${escapeHtml(logoUrl)}" alt="${escapeHtml(title)} logo" loading="lazy" />` : ""}
+      </div>`;
+    }
+
+    if (ptype === "note") {
+      const show = layers.slice(0, 4);
+      return `<div class="asset-stage-notes">
+        ${show.map((k) => `<div class="note-lane-slot"><img src="${escapeHtml(buildAssetUrl(k))}" alt="${escapeHtml(title)}" loading="lazy" /></div>`).join("")}
+      </div>`;
+    }
+
+    if (isInsp && layers.length > 1) {
+      const show = layers.slice(0, 4);
+      return `<div class="asset-stage-tiles">
+        ${show.map((k) => `<div class="asset-tile"><img src="${escapeHtml(buildAssetUrl(k))}" alt="${escapeHtml(title)}" loading="lazy" /></div>`).join("")}
+      </div>`;
+    }
+
+    return `<div class="asset-stage-single">
+      <img src="${escapeHtml(buildAssetUrl(layers[0]))}" alt="${escapeHtml(title)}" loading="lazy" />
+    </div>`;
+  }
+
   function inspectGearEntry(gear) {
     if (!gear) return;
     stopActivePlayer(false);
@@ -1704,7 +1754,14 @@
     state.inspector.accentColor = gear.accent_color || "#7aa8e8";
     state.inspector.gear = gear;
     state.inspector.song = null;
-    state.inspector.previewLayers = gear.thumbnail_key ? [gear.thumbnail_key] : [];
+    state.inspector.previewType = gear.preview_type || inferAssetPreviewType(gear.category);
+    state.inspector.previewLayers =
+      gear.preview_layers && gear.preview_layers.length
+        ? gear.preview_layers
+        : gear.thumbnail_key
+          ? [gear.thumbnail_key]
+          : [];
+    state.inspector.previewAudioKey = gear.preview_audio_key || null;
     state.inspector.modes = [];
     state.inspector.local = gear.local_status || null;
     state.inspector.files = [];
@@ -1880,14 +1937,18 @@
       `;
     } else if (insp.kind === "gear") {
       const layers = insp.previewLayers || [];
-      const layersHtml = layers.length
-        ? layers
-            .map(
-              (k) =>
-                `<img src="${escapeHtml(buildAssetUrl(k))}" alt="${escapeHtml(insp.title)}" loading="lazy" />`
-            )
-            .join("")
-        : `<div style="font-family:var(--font-mono);font-size:11px;color:var(--fg-muted);text-align:center;">${escapeHtml(insp.subtitle)}</div>`;
+      const stageHtml = renderAssetPreviewStage({
+        previewType: insp.previewType,
+        category: insp.subtitle,
+        layers,
+        title: insp.title,
+        accentColor: insp.accentColor,
+        fileCount: insp.files.length,
+        isInspector: true,
+      });
+      const audioHtml = insp.previewAudioKey
+        ? `<audio controls preload="none" src="${escapeHtml(buildAssetUrl(insp.previewAudioKey))}" style="width:100%;height:32px;margin-top:8px;"></audio>`
+        : "";
 
       const modesStr =
         insp.modes && insp.modes.length ? ` · Modes: ${insp.modes.join(" / ")}` : "";
@@ -1909,11 +1970,11 @@
 
       pop.innerHTML = `
         <div class="insp-hero">
-          <div class="gear-preview-stage" style="height:142px;border-radius:6px;border:1px solid var(--border);margin-bottom:10px;">
-            <div style="position:absolute;top:0;left:0;right:0;height:3px;background:${escapeHtml(insp.accentColor)};"></div>
-            <div class="gear-layer-stack" style="width:120px;height:122px;">${layersHtml}</div>
-            <span style="position:absolute;bottom:7px;right:8px;font-family:var(--font-mono);font-size:10px;color:${escapeHtml(insp.accentColor)};background:rgba(12,13,16,0.85);padding:1px 6px;border-radius:3px;border:1px solid var(--border);">accent ${escapeHtml(insp.accentColor)}</span>
+          <div class="gear-preview-stage" style="height:152px;border-radius:6px;border:1px solid var(--border);margin-bottom:10px;">
+            <div style="position:absolute;top:0;left:0;right:0;height:3px;background:${escapeHtml(insp.accentColor)};z-index:2;"></div>
+            ${stageHtml}
           </div>
+          ${audioHtml}
           <div class="insp-kind-row">
             <span class="inspector-kind" style="color:${escapeHtml(insp.accentColor)};">${escapeHtml((insp.subtitle || "GEAR").toUpperCase())}</span>
             <div style="display:flex;align-items:center;gap:6px;">
@@ -2648,15 +2709,24 @@
     const entries = state.gearsEntries || [];
     const tabsBar = $("gearsTabsBar");
     const grid = $("gearsGrid");
-    const cats = [
+    const baseCats = [
       "all",
       "RespectV Gears",
       "Notes",
+      "Skins",
+      "Combo Fonts",
+      "Judgment Fonts",
+      "Emoticons",
       "Technika Skins",
       "Technika Themes",
       "DLC In-Game Gears",
     ];
+    const cats = [...baseCats];
+    for (const e of entries) {
+      if (e.category && !cats.includes(e.category)) cats.push(e.category);
+    }
     tabsBar.innerHTML = cats
+      .filter((c) => c === "all" || baseCats.slice(0, 10).includes(c) || entries.some((e) => e.category === c))
       .map((c) => {
         const cnt =
           c === "all" ? entries.length : entries.filter((e) => e.category === c).length;
@@ -2669,8 +2739,8 @@
     const totalFiles = entries.reduce((acc, e) => acc + (e.file_count || 0), 0);
     $("gearsSummary").textContent =
       entries.length > 0
-        ? `Assets/LocalAssets/ · ${entries.length} packs · ${totalFiles} files`
-        : "Assets/LocalAssets/";
+        ? `Assets · ${entries.length} packs · ${totalFiles} files`
+        : "Assets";
 
     if (state.gearsLoading && entries.length === 0) {
       grid.innerHTML = '<div class="tree-empty"><div>Loading Gears &amp; Assets...</div></div>';
@@ -2707,18 +2777,28 @@
           state.inspector.kind === "gear" &&
           state.inspector.prefix === g.prefix;
         const st = g.local_status ? g.local_status.status : "missing";
-        const thumbUrl = g.thumbnail_key ? buildAssetUrl(g.thumbnail_key) : "";
-        const previewHtml = thumbUrl
-          ? `<img src="${escapeHtml(thumbUrl)}" alt="${escapeHtml(g.display_name)}" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='block';" />
-             <div style="display:none;font-family:var(--font-mono);font-size:11px;color:var(--fg-muted);text-align:center;">${escapeHtml(g.category)}</div>`
-          : `<div style="font-family:var(--font-mono);font-size:11px;color:var(--fg-muted);text-align:center;">${escapeHtml(g.category)}<br/><span style="color:${escapeHtml(g.accent_color || "#7aa8e8")};">${g.file_count || "DLC"} assets</span></div>`;
+        const layers =
+          g.preview_layers && g.preview_layers.length
+            ? g.preview_layers
+            : g.thumbnail_key
+              ? [g.thumbnail_key]
+              : [];
+        const stageHtml = renderAssetPreviewStage({
+          previewType: g.preview_type,
+          category: g.category,
+          layers,
+          title: g.display_name,
+          accentColor: g.accent_color,
+          fileCount: g.file_count,
+          isInspector: false,
+        });
         return `
           <article class="gear-card${isChk ? " checked" : ""}${isInsp ? " inspected" : ""}" data-role="gear-card" data-gear-prefix="${escapeHtml(g.prefix)}" data-gear-id="${escapeHtml(g.id)}">
             <div class="gear-accent-bar" style="background:${escapeHtml(g.accent_color || "#7aa8e8")};"></div>
             <div class="gear-preview-stage">
               <div style="position:absolute;top:7px;left:7px;z-index:2;"><span class="chk${isChk ? " on" : ""}" data-role="gear-check" data-gear-prefix="${escapeHtml(g.prefix)}">${isChk ? ICONS.check : ""}</span></div>
               <div style="position:absolute;top:7px;right:7px;z-index:2;">${badgeHtml(st)}</div>
-              <div class="gear-layer-stack">${previewHtml}</div>
+              ${stageHtml}
             </div>
             <div class="gear-card-body">
               <div class="gear-title">
