@@ -578,6 +578,7 @@
           st.inspector.accentColor = ev.accent_color || "#7aa8e8";
           st.inspector.previewLayers = ev.preview_layers || [];
           st.inspector.modes = ev.modes || [];
+          st.inspector.gearManifest = ev.gear_manifest || null;
         }
         break;
       }
@@ -1691,6 +1692,82 @@
     });
   }
 
+  function renderBuiltGearStage(manifest, prefix, stageW, stageH) {
+    const layers = [];
+    const pushLayer = (obj, fallbackOrder, isBg) => {
+      if (!obj || !obj.file) return;
+      const w = Number(obj.w) || 0;
+      const h = Number(obj.h) || 0;
+      if (w <= 0 || h <= 0) return;
+      const sx = Number(obj.scaleX ?? 1);
+      const sy = Number(obj.scaleY ?? 1);
+      const drawMode = Number(obj.drawMode ?? 0);
+      const stretchFull = Boolean(isBg && drawMode === 0 && h * Math.abs(sy) < 200);
+      layers.push({
+        file: obj.file,
+        x: Number(obj.x ?? 0),
+        y: Number(obj.y ?? 0),
+        w,
+        h,
+        sx,
+        sy,
+        stretchFull,
+        pivotX: Number(obj.pivotX ?? 0.5),
+        pivotY: Number(obj.pivotY ?? 0.5),
+        rotZ: Number(obj.rotZ ?? 0),
+        flipX: Boolean(obj.flipX),
+        flipY: Boolean(obj.flipY),
+        order: Number(obj.order ?? fallbackOrder),
+        alpha: Array.isArray(obj.color) && obj.color.length >= 4 ? Number(obj.color[3]) : 1,
+      });
+    };
+
+    pushLayer(manifest.bg, 1, true);
+    if (Array.isArray(manifest.frameLayers)) {
+      manifest.frameLayers.forEach((l, i) => pushLayer(l, 100 + i, false));
+    }
+    pushLayer(manifest.judgmentShine, 54, false);
+    pushLayer(manifest.judgmentLine, 100, false);
+
+    if (layers.length === 0) return "";
+
+    let minX = -(manifest.bg && manifest.bg.w ? Number(manifest.bg.w) * 0.5 : 251);
+    let maxX = -minX;
+    for (const l of layers) {
+      const dw = l.w * Math.abs(l.sx);
+      const x0 = l.x - l.pivotX * dw;
+      const x1 = x0 + dw;
+      if (x0 < minX) minX = x0;
+      if (x1 > maxX) maxX = x1;
+    }
+    const spanW = Math.max(520, maxX - minX + 40);
+    const scale = Math.min((stageH - 12) / 1080, (stageW - 16) / spanW);
+    const cx = stageW * 0.5;
+    const cy = stageH * 0.5;
+
+    layers.sort((a, b) => a.order - b.order);
+
+    const imgs = layers
+      .map((l) => {
+        const dw = l.w * Math.abs(l.sx) * scale;
+        const dh = (l.stretchFull ? 1080 : l.h * Math.abs(l.sy)) * scale;
+        const left = cx + l.x * scale - l.pivotX * dw;
+        const top = cy - l.y * scale - (1 - l.pivotY) * dh;
+        const transforms = [];
+        if (l.flipX || l.sx < 0) transforms.push("scaleX(-1)");
+        if (l.flipY || l.sy < 0) transforms.push("scaleY(-1)");
+        if (Math.abs(l.rotZ) > 0.01) transforms.push(`rotate(${(-l.rotZ).toFixed(1)}deg)`);
+        const tCss = transforms.length ? `transform:${transforms.join(" ")};` : "";
+        const url = buildAssetUrl(prefix + l.file);
+        return `<img src="${escapeHtml(url)}" alt="" loading="lazy" style="position:absolute;left:${left.toFixed(1)}px;top:${top.toFixed(1)}px;width:${dw.toFixed(1)}px;height:${dh.toFixed(1)}px;z-index:${l.order};opacity:${l.alpha};${tCss}pointer-events:none;display:block;" />`;
+      })
+      .join("");
+
+    return `<div class="gear-built-stage" style="height:${stageH}px;">
+      <div style="position:relative;width:${stageW}px;height:${stageH}px;margin:0 auto;">${imgs}</div>
+    </div>`;
+  }
+
   function inferAssetPreviewType(category) {
     const c = String(category || "").toLowerCase();
     if (c.includes("skin") || c.includes("theme")) return "skin";
@@ -1762,6 +1839,7 @@
           ? [gear.thumbnail_key]
           : [];
     state.inspector.previewAudioKey = gear.preview_audio_key || null;
+    state.inspector.gearManifest = null;
     state.inspector.modes = [];
     state.inspector.local = gear.local_status || null;
     state.inspector.files = [];
@@ -1937,15 +2015,26 @@
       `;
     } else if (insp.kind === "gear") {
       const layers = insp.previewLayers || [];
-      const stageHtml = renderAssetPreviewStage({
-        previewType: insp.previewType,
-        category: insp.subtitle,
-        layers,
-        title: insp.title,
-        accentColor: insp.accentColor,
-        fileCount: insp.files.length,
-        isInspector: true,
-      });
+      const builtHtml =
+        insp.gearManifest &&
+        (insp.gearManifest.bg ||
+          (Array.isArray(insp.gearManifest.frameLayers) && insp.gearManifest.frameLayers.length > 0))
+          ? renderBuiltGearStage(insp.gearManifest, insp.prefix, 340, 210)
+          : "";
+      const stageHtml = builtHtml
+        ? builtHtml
+        : `<div class="gear-preview-stage" style="height:152px;border-radius:6px;border:1px solid var(--border);margin-bottom:10px;">
+            <div style="position:absolute;top:0;left:0;right:0;height:3px;background:${escapeHtml(insp.accentColor)};z-index:2;"></div>
+            ${renderAssetPreviewStage({
+              previewType: insp.previewType,
+              category: insp.subtitle,
+              layers,
+              title: insp.title,
+              accentColor: insp.accentColor,
+              fileCount: insp.files.length,
+              isInspector: true,
+            })}
+          </div>`;
       const audioHtml = insp.previewAudioKey
         ? `<audio controls preload="none" src="${escapeHtml(buildAssetUrl(insp.previewAudioKey))}" style="width:100%;height:32px;margin-top:8px;"></audio>`
         : "";
@@ -1970,10 +2059,7 @@
 
       pop.innerHTML = `
         <div class="insp-hero">
-          <div class="gear-preview-stage" style="height:152px;border-radius:6px;border:1px solid var(--border);margin-bottom:10px;">
-            <div style="position:absolute;top:0;left:0;right:0;height:3px;background:${escapeHtml(insp.accentColor)};z-index:2;"></div>
-            ${stageHtml}
-          </div>
+          ${stageHtml}
           ${audioHtml}
           <div class="insp-kind-row">
             <span class="inspector-kind" style="color:${escapeHtml(insp.accentColor)};">${escapeHtml((insp.subtitle || "GEAR").toUpperCase())}</span>

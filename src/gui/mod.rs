@@ -2945,6 +2945,7 @@ async fn emit_gear_inspector(
             let mut resolved_accent = accent_color.to_string();
             let mut modes: Vec<String> = Vec::new();
             let mut preview_layers: Vec<String> = Vec::new();
+            let mut gear_manifest: Option<serde_json::Value> = None;
 
             let file_keys: HashSet<&str> = objs.iter().map(|o| o.key.as_str()).collect();
             let manifest_obj = objs.iter().find(|o| {
@@ -2960,6 +2961,7 @@ async fn emit_gear_inspector(
                                 if let Ok(val) =
                                     serde_json::from_slice::<serde_json::Value>(&bytes)
                                 {
+                                    gear_manifest = Some(val.clone());
                                     if let Some(dn) =
                                         val.get("displayName").and_then(|v| v.as_str())
                                     {
@@ -3068,6 +3070,7 @@ async fn emit_gear_inspector(
                     "total_bytes": total_bytes,
                     "preview_layers": preview_layers,
                     "modes": modes,
+                    "gear_manifest": gear_manifest,
                 }),
             );
         }

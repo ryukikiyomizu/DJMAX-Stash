@@ -1706,6 +1706,15 @@ table.sheet-table tbody tr.row-not-in-r2 { background: rgba(221, 137, 141, 0.03)
   height: 3px;
   width: 100%;
 }
+.gear-built-stage {
+  position: relative;
+  width: 100%;
+  background: #090a0d;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  margin-bottom: 10px;
+}
 .gear-preview-stage {
   height: 128px;
   background: #090a0d;
