@@ -1768,8 +1768,39 @@
     </div>`;
   }
 
+  let coolbombAnimTimer = null;
+  function startCoolBombAnimations() {
+    if (coolbombAnimTimer) {
+      clearInterval(coolbombAnimTimer);
+      coolbombAnimTimer = null;
+    }
+    const stages = Array.from(document.querySelectorAll(".asset-stage-coolbomb[data-anim-frames]"));
+    if (!stages.length) return;
+    const parsed = stages
+      .map((el) => {
+        try {
+          const frames = JSON.parse(el.dataset.animFrames || "[]");
+          const img = el.querySelector("img");
+          return frames.length > 1 && img ? { img, frames, idx: 0 } : null;
+        } catch (_) {
+          return null;
+        }
+      })
+      .filter(Boolean);
+    if (!parsed.length) return;
+    coolbombAnimTimer = setInterval(() => {
+      for (const item of parsed) {
+        item.idx = (item.idx + 1) % item.frames.length;
+        item.img.src = item.frames[item.idx];
+      }
+    }, 55);
+  }
+
   function inferAssetPreviewType(category) {
     const c = String(category || "").toLowerCase();
+    if (c.includes("coolbomb")) return "coolbomb";
+    if (c.includes("combo")) return "combo";
+    if (c.includes("judgement") || c.includes("judgment")) return "judgement";
     if (c.includes("skin") || c.includes("theme")) return "skin";
     if (c.includes("note")) return "note";
     if (c.includes("font")) return "font";
@@ -1799,7 +1830,14 @@
       </div>`;
     }
 
-    if (ptype === "note") {
+    if (ptype === "coolbomb") {
+      const urls = layers.map((k) => buildAssetUrl(k));
+      return `<div class="asset-stage-single asset-stage-coolbomb" data-anim-frames="${escapeHtml(JSON.stringify(urls))}">
+        <img src="${escapeHtml(urls[0])}" alt="${escapeHtml(title)}" loading="lazy" />
+      </div>`;
+    }
+
+    if (ptype === "note" || ptype === "combo") {
       const show = layers.slice(0, 4);
       return `<div class="asset-stage-notes">
         ${show.map((k) => `<div class="note-lane-slot"><img src="${escapeHtml(buildAssetUrl(k))}" alt="${escapeHtml(title)}" loading="lazy" /></div>`).join("")}
@@ -2084,6 +2122,7 @@
         </div>
       `;
     }
+    startCoolBombAnimations();
   }
 
   function renderActionsFooter() {
@@ -2637,6 +2676,7 @@
         `;
       })
       .join("");
+    startCoolBombAnimations();
   }
 
   function findSheetRowByIndex(rowIndex) {
@@ -2799,10 +2839,9 @@
       "all",
       "RespectV Gears",
       "Notes",
-      "Skins",
-      "Combo Fonts",
-      "Judgment Fonts",
-      "Emoticons",
+      "CoolBombs",
+      "Combos",
+      "Judgements",
       "Technika Skins",
       "Technika Themes",
       "DLC In-Game Gears",
@@ -2812,7 +2851,7 @@
       if (e.category && !cats.includes(e.category)) cats.push(e.category);
     }
     tabsBar.innerHTML = cats
-      .filter((c) => c === "all" || baseCats.slice(0, 10).includes(c) || entries.some((e) => e.category === c))
+      .filter((c) => c === "all" || baseCats.includes(c) || entries.some((e) => e.category === c))
       .map((c) => {
         const cnt =
           c === "all" ? entries.length : entries.filter((e) => e.category === c).length;
@@ -2900,6 +2939,7 @@
         `;
       })
       .join("");
+    startCoolBombAnimations();
   }
 
   // ---- View 5: Local Library Audit ----

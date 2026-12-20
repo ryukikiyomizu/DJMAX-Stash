@@ -272,12 +272,22 @@ struct RawLocalAssetItem {
     prefix: String,
     #[serde(default, rename = "previewLayerKey", alias = "preview_layer_key", alias = "thumbnail_key", alias = "thumbnailKey")]
     preview_layer_key: Option<String>,
+    #[serde(default, rename = "previewType", alias = "preview_type")]
+    preview_type: String,
+    #[serde(default, rename = "previewLayers", alias = "preview_layers")]
+    preview_layers: Vec<String>,
 }
 
 fn normalise_asset_category(raw: &str, prefix: &str) -> String {
     let r = raw.trim().to_ascii_lowercase();
     let p = prefix.to_ascii_lowercase();
-    if r.contains("note") || p.contains("/notes") {
+    if r.contains("coolbomb") || p.contains("/coolbombs") {
+        "CoolBombs".to_string()
+    } else if r.contains("combo") || p.contains("/combos") {
+        "Combos".to_string()
+    } else if r.contains("judgement") || r.contains("judgment") || p.contains("/judgements") {
+        "Judgements".to_string()
+    } else if r.contains("note") || p.contains("/notes") {
         "Notes".to_string()
     } else if r.contains("technika theme") || r.contains("theme") || p.contains("technikathemes") {
         "Technika Themes".to_string()
@@ -310,6 +320,9 @@ fn parse_local_assets_index(cfg: &Config, bytes: &[u8]) -> Option<Vec<RawLocalAs
         "entries",
         "packs",
         "notes",
+        "coolbombs",
+        "combos",
+        "judgements",
         "skins",
         "technikaSkins",
         "technika_skins",
@@ -320,6 +333,9 @@ fn parse_local_assets_index(cfg: &Config, bytes: &[u8]) -> Option<Vec<RawLocalAs
         if let Some(arr) = obj.get(array_key).and_then(|v| v.as_array()) {
             let default_cat = match array_key {
                 "notes" => "Notes",
+                "coolbombs" => "CoolBombs",
+                "combos" => "Combos",
+                "judgements" => "Judgements",
                 "skins" | "technikaSkins" | "technika_skins" => "Technika Skins",
                 "themes" | "technikaThemes" | "technika_themes" => "Technika Themes",
                 _ => "RespectV Gears",
@@ -394,6 +410,12 @@ pub async fn load_gears_assets(
                             .as_deref()
                             .filter(|s| !s.trim().is_empty())
                             .map(|k| asset_key(cfg, k));
+                        let preview_layers: Vec<String> = raw
+                            .preview_layers
+                            .iter()
+                            .filter(|s| !s.trim().is_empty())
+                            .map(|k| asset_key(cfg, k))
+                            .collect();
                         let local_status = inspect_folder(browser, output_dir, &prefix, None);
 
                         entries.push(GearAssetEntry {
@@ -404,8 +426,8 @@ pub async fn load_gears_assets(
                             file_count: raw.file_count,
                             prefix,
                             thumbnail_key,
-                            preview_type: String::new(),
-                            preview_layers: Vec::new(),
+                            preview_type: raw.preview_type,
+                            preview_layers,
                             preview_audio_key: None,
                             files: Vec::new(),
                             local_status,
