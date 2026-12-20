@@ -1025,7 +1025,14 @@ fn cmd_package(
     out_dir: &Path,
 ) -> i32 {
     let exe_path = match std::env::current_exe() {
-        Ok(p) => p,
+        Ok(p) => {
+            let gui_sibling = p.with_file_name("DJMAX-Stash.exe");
+            if gui_sibling.is_file() {
+                gui_sibling
+            } else {
+                p
+            }
+        }
         Err(e) => {
             eprintln!("! Cannot determine current executable path: {e}");
             return 1;
