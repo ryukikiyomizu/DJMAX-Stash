@@ -2404,11 +2404,14 @@
         (logoKey ? `<img class="theme-slide-logo" src="${escapeHtml(buildAssetUrl(logoKey))}" alt="" />` : "");
     };
 
-    const startNextLoop = () => {
-      themeSimState.transitioning = false;
+    const hideSlideOverlay = () => {
       if (track) track.style.display = "none";
       if (slideA) slideA.innerHTML = "";
       if (slideB) slideB.innerHTML = "";
+    };
+
+    const startNextLoop = () => {
+      themeSimState.transitioning = false;
       video.onended = null;
       video.removeAttribute("poster");
       if (nextLoop) {
@@ -2419,7 +2422,22 @@
         video.loop = true;
         video.muted = true;
         try { video.currentTime = 0; } catch (_) {}
-        video.play().catch(() => {});
+
+        let revealed = false;
+        const reveal = () => {
+          if (revealed) return;
+          revealed = true;
+          hideSlideOverlay();
+        };
+        if (typeof video.requestVideoFrameCallback === "function") {
+          video.requestVideoFrameCallback(() => reveal());
+        } else {
+          video.addEventListener("playing", reveal, { once: true });
+        }
+        setTimeout(reveal, 1200);
+        video.play().catch(reveal);
+      } else {
+        hideSlideOverlay();
       }
       themeSimStartModeLoopAudio(nextMode);
       themeSimStartBgm(nextMode);
