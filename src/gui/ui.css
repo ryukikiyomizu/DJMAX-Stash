@@ -2597,6 +2597,13 @@ table.sheet-table td.diff-col .diff-chip {
   z-index: 100;
 }
 .ctx-menu.open { display: block; }
+
+/* Performance: skip offscreen layout/paint/animation on large card grids */
+.gear-card,
+.song-card {
+  content-visibility: auto;
+  contain-intrinsic-size: 210px 220px;
+}
 .ctx-item {
   width: 100%;
   height: 28px;

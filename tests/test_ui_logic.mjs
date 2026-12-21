@@ -1602,9 +1602,10 @@ console.log("3. Real ui.js DOM & IPC behavioral tests");
   });
 
   const poolEl = doc.getElementById("themeSimVideoPool");
-  check("Interactive UI Theme renders multi-video pool, Loop 1/2 variants, 4B SFX, and Out button",
+  check("Interactive UI Theme renders 2-slot ping-pong video pool, Loop 1/2 variants, 4B SFX, and Out button",
     Boolean(poolEl) &&
-    poolEl.querySelectorAll(".theme-sim-video[data-sim-mode]").length === 2 &&
+    Boolean(doc.getElementById("themeSimVideoA")) &&
+    Boolean(doc.getElementById("themeSimVideoB")) &&
     Boolean(doc.getElementById("themeSimOutVideo")) &&
     doc.getElementById("inspPopulated").querySelectorAll("[data-theme-variant]").length === 2 &&
     doc.getElementById("inspPopulated").querySelectorAll("[data-theme-keysfx]").length === 1 &&

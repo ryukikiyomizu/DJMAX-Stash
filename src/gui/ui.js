@@ -1966,10 +1966,15 @@
   }
 
   let coolbombAnimTimer = null;
+  let coolbombObserver = null;
   function startCoolBombAnimations() {
     if (coolbombAnimTimer) {
       clearInterval(coolbombAnimTimer);
       coolbombAnimTimer = null;
+    }
+    if (coolbombObserver) {
+      try { coolbombObserver.disconnect(); } catch (_) {}
+      coolbombObserver = null;
     }
     const stages = Array.from(document.querySelectorAll(".asset-stage-coolbomb[data-anim-frames]"));
     if (!stages.length) return;
@@ -1978,19 +1983,39 @@
         try {
           const frames = JSON.parse(el.dataset.animFrames || "[]");
           const img = el.querySelector("img");
-          return frames.length > 1 && img ? { img, frames, idx: 0 } : null;
+          return frames.length > 1 && img ? { el, img, frames, idx: 0, visible: true } : null;
         } catch (_) {
           return null;
         }
       })
       .filter(Boolean);
     if (!parsed.length) return;
-    coolbombAnimTimer = setInterval(() => {
+
+    if (typeof IntersectionObserver === "function") {
+      const byEl = new Map(parsed.map((p) => [p.el, p]));
+      coolbombObserver = new IntersectionObserver(
+        (entries) => {
+          for (const ent of entries) {
+            const item = byEl.get(ent.target);
+            if (item) item.visible = ent.isIntersecting;
+          }
+        },
+        { rootMargin: "80px" }
+      );
       for (const item of parsed) {
+        item.visible = false;
+        coolbombObserver.observe(item.el);
+      }
+    }
+
+    coolbombAnimTimer = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      for (const item of parsed) {
+        if (!item.visible) continue;
         item.idx = (item.idx + 1) % item.frames.length;
         item.img.src = item.frames[item.idx];
       }
-    }, 55);
+    }, 65);
   }
 
   function inferAssetPreviewType(category) {
@@ -2143,6 +2168,7 @@
     modes: [],
     modeIndex: 0,
     loopVariant: 1,
+    activeSlot: "A",
     transitioning: false,
     transitionTimer: null,
     voiceTimer: null,
@@ -2428,7 +2454,11 @@
         themeSimState.transitioning = false;
         outVid.onended = null;
         outVid.classList.remove("active");
-        try { outVid.pause(); } catch (_) {}
+        try {
+          outVid.pause();
+          outVid.removeAttribute("src");
+          outVid.load();
+        } catch (_) {}
       };
       outVid.onended = finishOut;
       outVid.play().catch(finishOut);
@@ -2443,7 +2473,7 @@
     const modes = themeSimState.modes;
     if (!modes.length) return;
     const curMode = modes[themeSimState.modeIndex];
-    const vid = document.querySelector(`.theme-sim-video[data-sim-mode="${curMode}"]`);
+    const vid = $(themeSimState.activeSlot === "A" ? "themeSimVideoA" : "themeSimVideoB");
     const key = themeSimLoopKeyFor(curMode, variant);
     if (vid && key) {
       vid.src = buildAssetUrl(key);
@@ -2477,7 +2507,11 @@
     const outVid = $("themeSimOutVideo");
     if (outVid) {
       outVid.classList.remove("active");
-      try { outVid.pause(); } catch (_) {}
+      try {
+        outVid.pause();
+        outVid.removeAttribute("src");
+        outVid.load();
+      } catch (_) {}
     }
 
     themeSimState.modeIndex = nextIdx;
@@ -2485,21 +2519,22 @@
       btn.classList.toggle("active", Number(btn.dataset.themeModeIdx) === nextIdx);
     });
 
-    // Play theme transition SFX (ez2on/chunithm/ongeki se_mode_change, aurora/s7/tekken se_transition_01, or default)
     themeSimPlaySfx([
       "audio/se_mode_change.ogg",
       "audio/se_transition_01.ogg",
       "Assets/SFX/se_mode_change.ogg",
     ]);
-    // Also play mode-specific vocal / announcer SFX if present (e.g. Trilogy se_freestyle.ogg etc.)
     themeSimPlayVocal([`audio/se_${nextMode}.ogg`]);
 
     const curBg = themeSimFindFile([`modes/${curMode}/bg.png`, `modes/${curMode}/preview.webp`]);
     const curLogo = themeSimFindFile([`modes/${curMode}/logo.png`]);
     const nextBg = themeSimFindFile([`modes/${nextMode}/bg.png`, `modes/${nextMode}/preview.webp`]);
     const nextLogo = themeSimFindFile([`modes/${nextMode}/logo.png`]);
-    const curVideo = pool.querySelector(`.theme-sim-video[data-sim-mode="${curMode}"]`);
-    const nextVideo = pool.querySelector(`.theme-sim-video[data-sim-mode="${nextMode}"]`);
+    const curSlot = themeSimState.activeSlot;
+    const nextSlot = curSlot === "A" ? "B" : "A";
+    const curVideo = $(curSlot === "A" ? "themeSimVideoA" : "themeSimVideoB");
+    const nextVideo = $(nextSlot === "A" ? "themeSimVideoA" : "themeSimVideoB");
+    const wantedKey = themeSimLoopKeyFor(nextMode, themeSimState.loopVariant);
 
     const bgA = $("themeSimBgA");
     const bgB = $("themeSimBgB");
@@ -2518,31 +2553,46 @@
       if (slideB) slideB.innerHTML = "";
     };
 
+    // Start decoding ONLY the next video into the standby slot during the 280ms slide (max 2 decoders total)
+    if (nextVideo && wantedKey) {
+      nextVideo.loop = true;
+      nextVideo.muted = true;
+      nextVideo.src = buildAssetUrl(wantedKey);
+      nextVideo.load();
+    }
+
     const activateNextVideo = () => {
       themeSimState.transitioning = false;
-      if (curVideo && curVideo !== nextVideo) {
-        curVideo.classList.remove("active");
-        try { curVideo.pause(); } catch (_) {}
-      }
-      if (nextVideo) {
-        const wantedKey = themeSimLoopKeyFor(nextMode, themeSimState.loopVariant);
-        if (wantedKey && nextVideo.getAttribute("src") !== buildAssetUrl(wantedKey)) {
-          nextVideo.src = buildAssetUrl(wantedKey);
+      themeSimState.activeSlot = nextSlot;
+
+      const swapIn = () => {
+        if (nextVideo) {
+          nextVideo.classList.add("active");
+          nextVideo.play().catch(() => {});
         }
-        try { nextVideo.currentTime = 0; } catch (_) {}
-        nextVideo.classList.add("active");
-        nextVideo.play().catch(() => {});
+        hideSlideOverlay();
+        if (curVideo && curVideo !== nextVideo) {
+          curVideo.classList.remove("active");
+          try {
+            curVideo.pause();
+            curVideo.removeAttribute("src");
+            curVideo.load();
+          } catch (_) {}
+        }
+      };
+
+      if (nextVideo && wantedKey) {
         if (nextVideo.readyState >= 2) {
-          hideSlideOverlay();
+          swapIn();
         } else {
           let done = false;
-          const rev = () => { if (!done) { done = true; hideSlideOverlay(); } };
+          const rev = () => { if (!done) { done = true; swapIn(); } };
           nextVideo.addEventListener("loadeddata", rev, { once: true });
-          nextVideo.addEventListener("playing", rev, { once: true });
+          nextVideo.addEventListener("canplay", rev, { once: true });
           setTimeout(rev, 700);
         }
       } else {
-        hideSlideOverlay();
+        swapIn();
       }
       themeSimStartModeLoopAudio(nextMode);
       themeSimStartBgm(nextMode);
@@ -2551,14 +2601,6 @@
 
     if (track && slideA && slideB && (curBg || nextBg || curLogo || nextLogo)) {
       themeSimState.transitioning = true;
-      if (nextVideo) {
-        const wantedKey = themeSimLoopKeyFor(nextMode, themeSimState.loopVariant);
-        if (wantedKey && !nextVideo.getAttribute("src")) {
-          nextVideo.src = buildAssetUrl(wantedKey);
-          nextVideo.load();
-        }
-        try { nextVideo.currentTime = 0; } catch (_) {}
-      }
       if (bgA && bgB) {
         bgA.style.transition = "none";
         bgB.style.transition = "none";
@@ -2644,13 +2686,12 @@
     if (themeSimState.modeIndex >= modes.length) themeSimState.modeIndex = 0;
 
     const curMode = modes[themeSimState.modeIndex];
-    const videosHtml = modes
-      .map((m, i) => {
-        const lk = themeSimLoopKeyFor(m, themeSimState.loopVariant);
-        const isActive = i === themeSimState.modeIndex;
-        return `<video class="theme-sim-video${isActive ? " active" : ""}" data-sim-mode="${escapeHtml(m)}" ${lk ? `src="${escapeHtml(buildAssetUrl(lk))}"` : ""} preload="auto" ${isActive ? "autoplay" : ""} loop muted playsinline></video>`;
-      })
-      .join("");
+    themeSimState.activeSlot = "A";
+    const curLoopKey = themeSimLoopKeyFor(curMode, themeSimState.loopVariant);
+    const videosHtml = `
+      <video id="themeSimVideoA" class="theme-sim-video active" ${curLoopKey ? `src="${escapeHtml(buildAssetUrl(curLoopKey))}"` : ""} preload="auto" autoplay loop muted playsinline></video>
+      <video id="themeSimVideoB" class="theme-sim-video" preload="none" loop muted playsinline></video>
+    `;
 
     const variants = themeSimVariantsForMode(curMode);
     const keyBtns = ["4b", "5b", "6b", "8b"].filter((b) =>
