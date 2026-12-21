@@ -2251,39 +2251,62 @@
     pool.sort((a, b) => clipNum(a) - clipNum(b));
 
     const voiceRunToken = ++themeSimState.voiceToken;
+    const donationKey = themeSimFindFile(["audio/se_donation_02.ogg"]);
+    // Insert se_donation_02.ogg once at the midpoint between dialogue lines (matches LIVE S7 stream donation alert)
+    const seq = [];
+    const mid = Math.max(1, Math.floor(pool.length / 2));
+    pool.forEach((k, idx) => {
+      if (donationKey && idx === mid) seq.push({ key: donationKey, vol: 0.55, gap: 280 });
+      seq.push({ key: k, vol: 0.8, gap: 360 });
+    });
+
     let lineIdx = 0;
+
+    const scheduleWhenVideoPlaying = (fn, delayMs) => {
+      const check = () => {
+        if (themeSimState.muted || themeSimState.voiceToken !== voiceRunToken) return;
+        const vid = themeSimSlotEl(themeSimState.activeSlot);
+        if (vid && (vid.paused || vid.readyState < 3)) {
+          const onReady = () => {
+            if (themeSimState.muted || themeSimState.voiceToken !== voiceRunToken) return;
+            themeSimState.voiceTimer = setTimeout(fn, delayMs);
+          };
+          vid.addEventListener("playing", onReady, { once: true });
+          return;
+        }
+        themeSimState.voiceTimer = setTimeout(fn, delayMs);
+      };
+      check();
+    };
 
     const playNextLine = () => {
       if (themeSimState.muted || themeSimState.voiceToken !== voiceRunToken) return;
-      if (lineIdx >= pool.length) {
+      if (lineIdx >= seq.length) {
         lineIdx = 0;
-        // Wait for video to loop near start or pause ~1.4s before restarting sequence
         const activeVid = themeSimSlotEl(themeSimState.activeSlot);
         const remMs =
           activeVid && Number.isFinite(activeVid.duration) && activeVid.duration > activeVid.currentTime
-            ? Math.min(3500, Math.max(800, (activeVid.duration - activeVid.currentTime) * 1000 + 350))
-            : 1400;
-        themeSimState.voiceTimer = setTimeout(playNextLine, remMs);
+            ? Math.min(3500, Math.max(500, (activeVid.duration - activeVid.currentTime) * 1000 + 250))
+            : 1200;
+        scheduleWhenVideoPlaying(playNextLine, remMs);
         return;
       }
-      const pick = pool[lineIdx++];
+      const item = seq[lineIdx++];
       try {
-        const a = new Audio(buildAssetUrl(pick));
-        a.volume = 0.8;
+        const a = new Audio(buildAssetUrl(item.key));
+        a.volume = item.vol;
         themeSimState.vocalAudio = a;
-        a.onended = () => {
+        const nextStep = () => {
           if (themeSimState.muted || themeSimState.voiceToken !== voiceRunToken) return;
-          themeSimState.voiceTimer = setTimeout(playNextLine, 650);
+          scheduleWhenVideoPlaying(playNextLine, item.gap);
         };
-        a.onerror = () => {
-          if (themeSimState.muted || themeSimState.voiceToken !== voiceRunToken) return;
-          themeSimState.voiceTimer = setTimeout(playNextLine, 650);
-        };
+        a.onended = nextStep;
+        a.onerror = nextStep;
         a.play().catch(() => {});
       } catch (_) {}
     };
 
-    themeSimState.voiceTimer = setTimeout(playNextLine, 400);
+    scheduleWhenVideoPlaying(playNextLine, 250);
   }
 
   function themeSimPlayVocal(candidates) {
@@ -2757,6 +2780,7 @@
           try { curVideo.pause(); } catch (_) {}
         }
         themeSimSyncNeighborSlots();
+        themeSimStartVoiceLoop(nextMode, themeSimState.loopVariant);
       };
 
       if (nextVideo && wantedKey) {
@@ -2785,7 +2809,6 @@
       }
       themeSimStartModeLoopAudio(nextMode);
       themeSimStartBgm(nextMode);
-      themeSimStartVoiceLoop(nextMode, themeSimState.loopVariant);
     };
 
     if (track && slideA && slideB && (curBg || nextBg || curLogo || nextLogo)) {
