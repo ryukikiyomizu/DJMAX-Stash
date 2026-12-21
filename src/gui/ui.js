@@ -2169,7 +2169,9 @@
     modeIndex: 0,
     loopVariant: 1,
     activeSlot: "A",
+    slotModes: { A: "", B: "", C: "" },
     switchToken: 0,
+    voiceToken: 0,
     transitioning: false,
     transitionTimer: null,
     voiceTimer: null,
@@ -2178,6 +2180,10 @@
     vocalAudio: null,
     modeLoopAudio: null,
     bgmAudio: null,
+    bgmCtx: null,
+    bgmGain: null,
+    bgmSource: null,
+    bgmLoadToken: 0,
     filesSet: new Set(),
     filesList: [],
     bgmStartedForPrefix: "",
@@ -2211,6 +2217,14 @@
       clearTimeout(themeSimState.voiceTimer);
       themeSimState.voiceTimer = null;
     }
+    themeSimState.voiceToken++;
+    if (themeSimState.vocalAudio) {
+      try {
+        themeSimState.vocalAudio.onended = null;
+        themeSimState.vocalAudio.pause();
+      } catch (_) {}
+      themeSimState.vocalAudio = null;
+    }
     if (themeSimState.muted) return;
     const rankAlias = mode === "ranking" ? "rank" : mode;
     const prefix1 = (themeSimState.prefix + `audio/voice_${mode}_loop_${variant}_`).toLowerCase();
@@ -2228,21 +2242,48 @@
       });
     }
     if (!pool.length) return;
-    const playRandom = () => {
-      if (themeSimState.muted) return;
-      const pick = pool[Math.floor(Math.random() * pool.length)];
-      if (themeSimState.vocalAudio) {
-        try { themeSimState.vocalAudio.pause(); } catch (_) {}
+
+    // Sort sequentially by trailing clip index (_1, _2, _3, _4, _5, _6) so dialogue plays in exact order
+    const clipNum = (k) => {
+      const m = k.match(/_(\d+)\.ogg$/i);
+      return m ? parseInt(m[1], 10) : 0;
+    };
+    pool.sort((a, b) => clipNum(a) - clipNum(b));
+
+    const voiceRunToken = ++themeSimState.voiceToken;
+    let lineIdx = 0;
+
+    const playNextLine = () => {
+      if (themeSimState.muted || themeSimState.voiceToken !== voiceRunToken) return;
+      if (lineIdx >= pool.length) {
+        lineIdx = 0;
+        // Wait for video to loop near start or pause ~1.4s before restarting sequence
+        const activeVid = themeSimSlotEl(themeSimState.activeSlot);
+        const remMs =
+          activeVid && Number.isFinite(activeVid.duration) && activeVid.duration > activeVid.currentTime
+            ? Math.min(3500, Math.max(800, (activeVid.duration - activeVid.currentTime) * 1000 + 350))
+            : 1400;
+        themeSimState.voiceTimer = setTimeout(playNextLine, remMs);
+        return;
       }
+      const pick = pool[lineIdx++];
       try {
         const a = new Audio(buildAssetUrl(pick));
-        a.volume = 0.78;
+        a.volume = 0.8;
         themeSimState.vocalAudio = a;
+        a.onended = () => {
+          if (themeSimState.muted || themeSimState.voiceToken !== voiceRunToken) return;
+          themeSimState.voiceTimer = setTimeout(playNextLine, 650);
+        };
+        a.onerror = () => {
+          if (themeSimState.muted || themeSimState.voiceToken !== voiceRunToken) return;
+          themeSimState.voiceTimer = setTimeout(playNextLine, 650);
+        };
         a.play().catch(() => {});
       } catch (_) {}
-      themeSimState.voiceTimer = setTimeout(playRandom, 5500);
     };
-    themeSimState.voiceTimer = setTimeout(playRandom, 450);
+
+    themeSimState.voiceTimer = setTimeout(playNextLine, 400);
   }
 
   function themeSimPlayVocal(candidates) {
@@ -2340,6 +2381,20 @@
     updateBadge();
   }
 
+  function stopThemeSimBgm() {
+    themeSimState.bgmLoadToken++;
+    if (themeSimState.bgmSource) {
+      try { themeSimState.bgmSource.stop(); } catch (_) {}
+      try { themeSimState.bgmSource.disconnect(); } catch (_) {}
+      themeSimState.bgmSource = null;
+    }
+    if (themeSimState.bgmAudio) {
+      try { themeSimState.bgmAudio.pause(); } catch (_) {}
+      themeSimState.bgmAudio = null;
+    }
+    themeSimState.bgmStartedForPrefix = "";
+  }
+
   function stopThemeSimAudio() {
     if (themeSimState.transitionTimer) {
       clearTimeout(themeSimState.transitionTimer);
@@ -2349,14 +2404,15 @@
       clearTimeout(themeSimState.voiceTimer);
       themeSimState.voiceTimer = null;
     }
-    for (const k of ["sfxAudio", "vocalAudio", "modeLoopAudio", "bgmAudio"]) {
+    themeSimState.voiceToken++;
+    stopThemeSimBgm();
+    for (const k of ["sfxAudio", "vocalAudio", "modeLoopAudio"]) {
       if (themeSimState[k]) {
         try { themeSimState[k].pause(); } catch (_) {}
         themeSimState[k] = null;
       }
     }
     themeSimState.transitioning = false;
-    themeSimState.bgmStartedForPrefix = "";
   }
 
   function themeSimFindFile(candidates) {
@@ -2409,24 +2465,73 @@
     const key = themeSimFindFile(["audio/bgm_main.ogg", `audio/bgm_${mode}.ogg`, "Assets/SFX/bgm_main.ogg"]);
     if (!key) return;
     if (
-      themeSimState.bgmAudio &&
       themeSimState.bgmStartedForPrefix === key &&
-      !themeSimState.bgmAudio.paused
+      (themeSimState.bgmSource || (themeSimState.bgmAudio && !themeSimState.bgmAudio.paused))
     ) {
       return;
     }
-    if (themeSimState.bgmAudio) {
-      try { themeSimState.bgmAudio.pause(); } catch (_) {}
-      themeSimState.bgmAudio = null;
+    stopThemeSimBgm();
+    themeSimState.bgmStartedForPrefix = key;
+    const url = buildAssetUrl(key);
+
+    // Use Web Audio API AudioBufferSourceNode for 100% sample-accurate gapless looping in WebView2
+    const AudioCtx = typeof window !== "undefined" && (window.AudioContext || window.webkitAudioContext);
+    if (AudioCtx && typeof XMLHttpRequest === "function") {
+      const loadToken = ++themeSimState.bgmLoadToken;
+      try {
+        if (!themeSimState.bgmCtx) {
+          themeSimState.bgmCtx = new AudioCtx();
+          themeSimState.bgmGain = themeSimState.bgmCtx.createGain();
+          themeSimState.bgmGain.gain.value = 0.35;
+          themeSimState.bgmGain.connect(themeSimState.bgmCtx.destination);
+        }
+        const ctx = themeSimState.bgmCtx;
+        if (ctx.state === "suspended") ctx.resume().catch(() => {});
+        const xhr = new XMLHttpRequest();
+        xhr.open("GET", url, true);
+        xhr.responseType = "arraybuffer";
+        xhr.onload = () => {
+          if (themeSimState.bgmLoadToken !== loadToken || themeSimState.muted) return;
+          if (xhr.status >= 200 && xhr.status < 300 && xhr.response) {
+            ctx.decodeAudioData(xhr.response.slice(0)).then((buf) => {
+              if (themeSimState.bgmLoadToken !== loadToken || themeSimState.muted) return;
+              const src = ctx.createBufferSource();
+              src.buffer = buf;
+              src.loop = true;
+              src.connect(themeSimState.bgmGain);
+              themeSimState.bgmGain.gain.setValueAtTime(0.35, ctx.currentTime);
+              src.start(0);
+              themeSimState.bgmSource = src;
+            }).catch(() => {});
+          }
+        };
+        xhr.send();
+        return;
+      } catch (_) {}
     }
+
+    // Fallback for environments without Web Audio API
     try {
-      const a = new Audio(buildAssetUrl(key));
+      const a = new Audio(url);
       a.loop = true;
       a.volume = 0.35;
       themeSimState.bgmAudio = a;
-      themeSimState.bgmStartedForPrefix = key;
       a.play().catch(() => {});
     } catch (_) {}
+  }
+
+  function themeSimFadeBgm(targetVol, durationMs) {
+    if (themeSimState.bgmGain && themeSimState.bgmCtx) {
+      try {
+        const ctx = themeSimState.bgmCtx;
+        const g = themeSimState.bgmGain.gain;
+        g.cancelScheduledValues(ctx.currentTime);
+        g.setValueAtTime(g.value, ctx.currentTime);
+        g.linearRampToValueAtTime(targetVol, ctx.currentTime + durationMs / 1000);
+        return;
+      } catch (_) {}
+    }
+    themeSimFadeAudio(themeSimState.bgmAudio, targetVol, durationMs);
   }
 
   function themeSimFadeAudio(audioEl, targetVol, durationMs) {
@@ -2471,7 +2576,7 @@
 
     if (outKey) {
       themeSimState.transitioning = true;
-      themeSimFadeAudio(themeSimState.bgmAudio, 0.0, 350);
+      themeSimFadeBgm(0.0, 350);
       themeSimFadeAudio(themeSimState.modeLoopAudio, 0.0, 350);
       outVid.loop = false;
       outVid.muted = true;
@@ -2487,7 +2592,7 @@
           outVid.load();
         } catch (_) {}
         if (!themeSimState.muted) {
-          themeSimFadeAudio(themeSimState.bgmAudio, 0.35, 450);
+          themeSimFadeBgm(0.35, 450);
           themeSimFadeAudio(themeSimState.modeLoopAudio, 0.45, 450);
         }
       };
@@ -2499,12 +2604,43 @@
     }
   }
 
+  function themeSimSlotEl(slot) {
+    return $("themeSimVideo" + slot);
+  }
+
+  function themeSimSyncNeighborSlots() {
+    const modes = themeSimState.modes;
+    if (modes.length < 2) return;
+    const curIdx = themeSimState.modeIndex;
+    const prevMode = modes[(curIdx - 1 + modes.length) % modes.length];
+    const nextMode = modes[(curIdx + 1) % modes.length];
+    const freeSlots = ["A", "B", "C"].filter((s) => s !== themeSimState.activeSlot);
+    const assignSlot = (slot, mode) => {
+      const el = themeSimSlotEl(slot);
+      if (!el) return;
+      const key = themeSimLoopKeyFor(mode, themeSimState.loopVariant);
+      if (!key) return;
+      const url = buildAssetUrl(key);
+      if (themeSimState.slotModes[slot] === mode && el.getAttribute("src") === url) return;
+      themeSimState.slotModes[slot] = mode;
+      el.loop = true;
+      el.muted = true;
+      el.preload = "auto";
+      el.src = url;
+      el.load();
+    };
+    assignSlot(freeSlots[0], nextMode);
+    if (freeSlots[1] && prevMode !== nextMode) {
+      assignSlot(freeSlots[1], prevMode);
+    }
+  }
+
   function themeSimSwitchVariant(variant) {
     themeSimState.loopVariant = variant;
     const modes = themeSimState.modes;
     if (!modes.length) return;
     const curMode = modes[themeSimState.modeIndex];
-    const vid = $(themeSimState.activeSlot === "A" ? "themeSimVideoA" : "themeSimVideoB");
+    const vid = themeSimSlotEl(themeSimState.activeSlot);
     const key = themeSimLoopKeyFor(curMode, variant);
     if (vid && key) {
       vid.src = buildAssetUrl(key);
@@ -2512,6 +2648,9 @@
       vid.muted = true;
       vid.play().catch(() => {});
     }
+    themeSimState.slotModes = { A: "", B: "", C: "" };
+    themeSimState.slotModes[themeSimState.activeSlot] = curMode;
+    themeSimSyncNeighborSlots();
     document.querySelectorAll("[data-theme-variant]").forEach((b) => {
       b.classList.toggle("active", Number(b.dataset.themeVariant) === variant);
     });
@@ -2562,9 +2701,13 @@
     const nextBg = themeSimFindFile([`modes/${nextMode}/bg.png`, `modes/${nextMode}/preview.webp`]);
     const nextLogo = themeSimFindFile([`modes/${nextMode}/logo.png`]);
     const curSlot = themeSimState.activeSlot;
-    const nextSlot = curSlot === "A" ? "B" : "A";
-    const curVideo = $(curSlot === "A" ? "themeSimVideoA" : "themeSimVideoB");
-    const nextVideo = $(nextSlot === "A" ? "themeSimVideoA" : "themeSimVideoB");
+    // Reuse whichever standby slot already pre-decoded nextMode!
+    let nextSlot = ["A", "B", "C"].find((s) => s !== curSlot && themeSimState.slotModes[s] === nextMode);
+    if (!nextSlot) {
+      nextSlot = ["A", "B", "C"].find((s) => s !== curSlot);
+    }
+    const curVideo = themeSimSlotEl(curSlot);
+    const nextVideo = themeSimSlotEl(nextSlot);
     const wantedKey = themeSimLoopKeyFor(nextMode, themeSimState.loopVariant);
 
     const bgA = $("themeSimBgA");
@@ -2586,13 +2729,19 @@
 
     const token = ++themeSimState.switchToken;
 
-    // Start downloading & decoding ONLY the next video into the standby slot during the 280ms slide
+    // Only load if nextSlot didn't already pre-decode nextMode!
     if (nextVideo && wantedKey) {
-      nextVideo.loop = true;
-      nextVideo.muted = true;
-      nextVideo.preload = "auto";
-      nextVideo.src = buildAssetUrl(wantedKey);
-      nextVideo.load();
+      const wantedUrl = buildAssetUrl(wantedKey);
+      if (nextVideo.getAttribute("src") !== wantedUrl) {
+        themeSimState.slotModes[nextSlot] = nextMode;
+        nextVideo.loop = true;
+        nextVideo.muted = true;
+        nextVideo.preload = "auto";
+        nextVideo.src = wantedUrl;
+        nextVideo.load();
+      } else {
+        try { nextVideo.currentTime = 0; } catch (_) {}
+      }
     }
 
     const activateNextVideo = () => {
@@ -2605,32 +2754,32 @@
         hideSlideOverlay();
         if (curVideo && curVideo !== nextVideo) {
           curVideo.classList.remove("active");
-          try {
-            curVideo.pause();
-            curVideo.removeAttribute("src");
-            curVideo.load();
-          } catch (_) {}
+          try { curVideo.pause(); } catch (_) {}
         }
+        themeSimSyncNeighborSlots();
       };
 
       if (nextVideo && wantedKey) {
         nextVideo.classList.add("active");
-        let revealed = false;
-        const rev = () => {
-          if (revealed || themeSimState.switchToken !== token) return;
-          revealed = true;
+        if (nextVideo.readyState >= 2) {
+          nextVideo.play().catch(() => {});
           finishReveal();
-        };
-        if (typeof nextVideo.requestVideoFrameCallback === "function") {
-          nextVideo.requestVideoFrameCallback(() => rev());
         } else {
-          nextVideo.addEventListener("timeupdate", rev, { once: true });
-          nextVideo.addEventListener("playing", rev, { once: true });
+          let revealed = false;
+          const rev = () => {
+            if (revealed || themeSimState.switchToken !== token) return;
+            revealed = true;
+            finishReveal();
+          };
+          if (typeof nextVideo.requestVideoFrameCallback === "function") {
+            nextVideo.requestVideoFrameCallback(() => rev());
+          } else {
+            nextVideo.addEventListener("timeupdate", rev, { once: true });
+            nextVideo.addEventListener("playing", rev, { once: true });
+          }
+          nextVideo.addEventListener("error", rev, { once: true });
+          nextVideo.play().catch(() => {});
         }
-        nextVideo.addEventListener("error", rev, { once: true });
-        nextVideo.play().catch(() => {
-          // If autoplay blocked or failed, keep bg+logo visible instead of flashing black
-        });
       } else {
         finishReveal();
       }
@@ -2727,11 +2876,13 @@
 
     const curMode = modes[themeSimState.modeIndex];
     themeSimState.activeSlot = "A";
+    themeSimState.slotModes = { A: curMode, B: "", C: "" };
     const curLoopKey = themeSimLoopKeyFor(curMode, themeSimState.loopVariant);
     const curBgKey = themeSimFindFile([`modes/${curMode}/bg.png`, `modes/${curMode}/preview.webp`]);
     const videosHtml = `
       <video id="themeSimVideoA" class="theme-sim-video active" ${curLoopKey ? `src="${escapeHtml(buildAssetUrl(curLoopKey))}"` : ""} ${curBgKey ? `poster="${escapeHtml(buildAssetUrl(curBgKey))}"` : ""} preload="auto" autoplay loop muted playsinline></video>
-      <video id="themeSimVideoB" class="theme-sim-video" preload="none" loop muted playsinline></video>
+      <video id="themeSimVideoB" class="theme-sim-video" preload="auto" loop muted playsinline></video>
+      <video id="themeSimVideoC" class="theme-sim-video" preload="auto" loop muted playsinline></video>
     `;
 
     const variants = themeSimVariantsForMode(curMode);
@@ -3085,6 +3236,7 @@
       themeSimStartModeLoopAudio(m);
       themeSimStartVoiceLoop(m, themeSimState.loopVariant);
       preloadThemeAssets();
+      themeSimSyncNeighborSlots();
     }
   }
 
