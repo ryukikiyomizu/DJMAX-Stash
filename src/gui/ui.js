@@ -2687,33 +2687,6 @@
     return $("themeSimVideo" + slot);
   }
 
-  function themeSimSyncNeighborSlots() {
-    const modes = themeSimState.modes;
-    if (modes.length < 2) return;
-    const curIdx = themeSimState.modeIndex;
-    const prevMode = modes[(curIdx - 1 + modes.length) % modes.length];
-    const nextMode = modes[(curIdx + 1) % modes.length];
-    const freeSlots = ["A", "B", "C"].filter((s) => s !== themeSimState.activeSlot);
-    const assignSlot = (slot, mode) => {
-      const el = themeSimSlotEl(slot);
-      if (!el) return;
-      const key = themeSimLoopKeyFor(mode, themeSimState.loopVariant);
-      if (!key) return;
-      const url = buildAssetUrl(key);
-      if (themeSimState.slotModes[slot] === mode && el.getAttribute("src") === url) return;
-      themeSimState.slotModes[slot] = mode;
-      el.loop = true;
-      el.muted = true;
-      el.preload = "auto";
-      el.src = url;
-      el.load();
-    };
-    assignSlot(freeSlots[0], nextMode);
-    if (freeSlots[1] && prevMode !== nextMode) {
-      assignSlot(freeSlots[1], prevMode);
-    }
-  }
-
   function themeSimSwitchVariant(variant) {
     themeSimState.loopVariant = variant;
     const modes = themeSimState.modes;
@@ -2727,9 +2700,6 @@
       vid.muted = true;
       vid.play().catch(() => {});
     }
-    themeSimState.slotModes = { A: "", B: "", C: "" };
-    themeSimState.slotModes[themeSimState.activeSlot] = curMode;
-    themeSimSyncNeighborSlots();
     document.querySelectorAll("[data-theme-variant]").forEach((b) => {
       b.classList.toggle("active", Number(b.dataset.themeVariant) === variant);
     });
@@ -2780,11 +2750,7 @@
     const nextBg = themeSimFindFile([`modes/${nextMode}/bg.png`, `modes/${nextMode}/preview.webp`]);
     const nextLogo = themeSimFindFile([`modes/${nextMode}/logo.png`]);
     const curSlot = themeSimState.activeSlot;
-    // Reuse whichever standby slot already pre-decoded nextMode!
-    let nextSlot = ["A", "B", "C"].find((s) => s !== curSlot && themeSimState.slotModes[s] === nextMode);
-    if (!nextSlot) {
-      nextSlot = ["A", "B", "C"].find((s) => s !== curSlot);
-    }
+    const nextSlot = curSlot === "A" ? "B" : "A";
     const curVideo = themeSimSlotEl(curSlot);
     const nextVideo = themeSimSlotEl(nextSlot);
     const wantedKey = themeSimLoopKeyFor(nextMode, themeSimState.loopVariant);
@@ -2808,19 +2774,13 @@
 
     const token = ++themeSimState.switchToken;
 
-    // Only load if nextSlot didn't already pre-decode nextMode!
     if (nextVideo && wantedKey) {
       const wantedUrl = buildAssetUrl(wantedKey);
-      if (nextVideo.getAttribute("src") !== wantedUrl) {
-        themeSimState.slotModes[nextSlot] = nextMode;
-        nextVideo.loop = true;
-        nextVideo.muted = true;
-        nextVideo.preload = "auto";
-        nextVideo.src = wantedUrl;
-        nextVideo.load();
-      } else {
-        try { nextVideo.currentTime = 0; } catch (_) {}
-      }
+      nextVideo.loop = true;
+      nextVideo.muted = true;
+      nextVideo.preload = "auto";
+      nextVideo.src = wantedUrl;
+      nextVideo.load();
     }
 
     const activateNextVideo = () => {
@@ -2833,9 +2793,12 @@
         hideSlideOverlay();
         if (curVideo && curVideo !== nextVideo) {
           curVideo.classList.remove("active");
-          try { curVideo.pause(); } catch (_) {}
+          try {
+            curVideo.pause();
+            curVideo.removeAttribute("src");
+            curVideo.load();
+          } catch (_) {}
         }
-        themeSimSyncNeighborSlots();
         themeSimStartVoiceLoop(nextMode, themeSimState.loopVariant);
         themeSimBindDialogSync();
       };
@@ -2850,14 +2813,13 @@
           const rev = () => {
             if (revealed || themeSimState.switchToken !== token) return;
             revealed = true;
+            nextVideo.play().catch(() => {});
             finishReveal();
           };
-          if (typeof nextVideo.requestVideoFrameCallback === "function") {
-            nextVideo.requestVideoFrameCallback(() => rev());
-          } else {
-            nextVideo.addEventListener("timeupdate", rev, { once: true });
-            nextVideo.addEventListener("playing", rev, { once: true });
-          }
+          // Use media-pipeline events (loadeddata / canplay / playing) — never requestVideoFrameCallback while occluded!
+          nextVideo.addEventListener("loadeddata", rev, { once: true });
+          nextVideo.addEventListener("canplay", rev, { once: true });
+          nextVideo.addEventListener("playing", rev, { once: true });
           nextVideo.addEventListener("error", rev, { once: true });
           nextVideo.play().catch(() => {});
         }
@@ -2956,13 +2918,11 @@
 
     const curMode = modes[themeSimState.modeIndex];
     themeSimState.activeSlot = "A";
-    themeSimState.slotModes = { A: curMode, B: "", C: "" };
     const curLoopKey = themeSimLoopKeyFor(curMode, themeSimState.loopVariant);
     const curBgKey = themeSimFindFile([`modes/${curMode}/bg.png`, `modes/${curMode}/preview.webp`]);
     const videosHtml = `
       <video id="themeSimVideoA" class="theme-sim-video active" ${curLoopKey ? `src="${escapeHtml(buildAssetUrl(curLoopKey))}"` : ""} ${curBgKey ? `poster="${escapeHtml(buildAssetUrl(curBgKey))}"` : ""} preload="auto" autoplay loop muted playsinline></video>
-      <video id="themeSimVideoB" class="theme-sim-video" preload="auto" loop muted playsinline></video>
-      <video id="themeSimVideoC" class="theme-sim-video" preload="auto" loop muted playsinline></video>
+      <video id="themeSimVideoB" class="theme-sim-video" preload="none" loop muted playsinline></video>
     `;
 
     const variants = themeSimVariantsForMode(curMode);
@@ -3317,7 +3277,6 @@
       themeSimStartModeLoopAudio(m);
       themeSimStartVoiceLoop(m, themeSimState.loopVariant);
       preloadThemeAssets();
-      themeSimSyncNeighborSlots();
       themeSimLoadDialogs();
       themeSimBindDialogSync();
     }
