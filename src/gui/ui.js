@@ -1706,6 +1706,7 @@
       const drawMode = Number(obj.drawMode ?? 0);
       const stretchFull = Boolean(isBg && drawMode === 0 && h * Math.abs(sy) < 200);
       layers.push({
+        name: obj.name || "",
         file: obj.file,
         x: Number(obj.x ?? 0),
         y: Number(obj.y ?? 0),
@@ -1727,6 +1728,17 @@
     pushLayer(manifest.bg, 1, true);
     if (Array.isArray(manifest.frameLayers)) {
       manifest.frameLayers.forEach((l, i) => pushLayer(l, 100 + i, false));
+    }
+    const modesObj = manifest.modes || {};
+    const mode4 = modesObj["4B"] || Object.values(modesObj)[0];
+    if (mode4 && typeof mode4 === "object") {
+      if (mode4.judgmentLine) pushLayer(mode4.judgmentLine, 102, false);
+      if (mode4.buttons && typeof mode4.buttons === "object") {
+        Object.values(mode4.buttons).forEach((b) => {
+          if (b && b.normal) pushLayer(b.normal, 110, false);
+          if (b && Array.isArray(b.decos)) b.decos.forEach((d) => pushLayer(d, 112, false));
+        });
+      }
     }
     pushLayer(manifest.judgmentShine, 54, false);
     pushLayer(manifest.judgmentLine, 100, false);
@@ -1750,7 +1762,8 @@
     layers.sort((a, b) => a.order - b.order);
 
     const imgs = layers
-      .map((l) => {
+      .map((l, idx) => {
+        const nameAttr = l.name ? ` data-layer-name="${escapeHtml(l.name)}"` : "";
         const dw = l.w * Math.abs(l.sx) * scale;
         const dh = (l.stretchFull ? 1080 : l.h * Math.abs(l.sy)) * scale;
         const left = cx + l.x * scale - l.pivotX * dw;
@@ -1761,13 +1774,189 @@
         if (Math.abs(l.rotZ) > 0.01) transforms.push(`rotate(${(-l.rotZ).toFixed(1)}deg)`);
         const tCss = transforms.length ? `transform:${transforms.join(" ")};` : "";
         const url = buildAssetUrl(prefix + l.file);
-        return `<img src="${escapeHtml(url)}" alt="" loading="lazy" style="position:absolute;left:${left.toFixed(1)}px;top:${top.toFixed(1)}px;width:${dw.toFixed(1)}px;height:${dh.toFixed(1)}px;z-index:${l.order};opacity:${l.alpha};${tCss}pointer-events:none;display:block;" />`;
+        const bgFilter = l.stretchFull ? "filter:brightness(0.24);" : "";
+        return `<img${nameAttr} data-layer-idx="${idx}" data-bx="${l.x}" data-by="${l.y}" data-bw="${l.w}" data-bh="${l.h}" data-bsx="${l.sx}" data-bsy="${l.sy}" data-bpx="${l.pivotX}" data-bpy="${l.pivotY}" data-brot="${l.rotZ}" data-balpha="${l.alpha}" data-stretch="${l.stretchFull ? 1 : 0}" data-flipx="${l.flipX ? 1 : 0}" data-flipy="${l.flipY ? 1 : 0}" src="${escapeHtml(url)}" alt="" loading="lazy" style="position:absolute;left:${left.toFixed(1)}px;top:${top.toFixed(1)}px;width:${dw.toFixed(1)}px;height:${dh.toFixed(1)}px;z-index:${l.order};opacity:${l.alpha};${bgFilter}${tCss}pointer-events:none;display:block;" />`;
       })
       .join("");
 
-    return `<div class="gear-built-stage" style="height:${stageH}px;">
+    return `<div class="gear-built-stage" data-stage-scale="${scale}" data-stage-cx="${cx}" data-stage-cy="${cy}" style="height:${stageH}px;">
       <div style="position:relative;width:${stageW}px;height:${stageH}px;margin:0 auto;">${imgs}</div>
     </div>`;
+  }
+
+  let builtGearRafId = null;
+  function stopBuiltGearAnimation() {
+    if (builtGearRafId !== null) {
+      if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(builtGearRafId);
+      builtGearRafId = null;
+    }
+  }
+
+  function evalCurve(keys, t, isVec) {
+    if (!keys || !keys.length) return null;
+    if (keys.length === 1 || t <= keys[0].time) return keys[0].value;
+    const last = keys[keys.length - 1];
+    if (t >= last.time) return last.value;
+    for (let i = 0; i < keys.length - 1; i++) {
+      const a = keys[i];
+      const b = keys[i + 1];
+      if (t >= a.time && t <= b.time) {
+        const dt = b.time - a.time;
+        const u = dt > 1e-6 ? (t - a.time) / dt : 0;
+        if (!isVec) return Number(a.value) + (Number(b.value) - Number(a.value)) * u;
+        const out = {};
+        for (const k of Object.keys(a.value || {})) {
+          out[k] = Number(a.value[k] ?? 0) + (Number((b.value || {})[k] ?? 0) - Number(a.value[k] ?? 0)) * u;
+        }
+        return out;
+      }
+    }
+    return last.value;
+  }
+
+  function startBuiltGearAnimation(animationsJson) {
+    stopBuiltGearAnimation();
+    if (typeof requestAnimationFrame !== "function") return;
+    const stage = document.querySelector(".gear-built-stage[data-stage-scale]");
+    if (!stage || !animationsJson || !Array.isArray(animationsJson.clips)) return;
+
+    const scale = Number(stage.dataset.stageScale) || 0.23;
+    const cx = Number(stage.dataset.stageCx) || 170;
+    const cy = Number(stage.dataset.stageCy) || 130;
+
+    const byName = new Map();
+    stage.querySelectorAll("img[data-layer-name]").forEach((img) => {
+      const nm = img.dataset.layerName;
+      if (!byName.has(nm)) byName.set(nm, []);
+      byName.get(nm).push(img);
+    });
+
+    const tracks = [];
+    for (const c of animationsJson.clips) {
+      const cl = c && c.clip;
+      if (!cl) continue;
+      const dur = Math.max(0.2, Number(cl.duration) || 1.0);
+      const owner = c.owner || "";
+      const bindTarget = (path) => {
+        const leaf = String(path || "").split("/").pop() || owner;
+        return byName.get(leaf) || byName.get(owner) || null;
+      };
+      for (const r of cl.rotations || []) {
+        const els = bindTarget(r.path);
+        if (els && r.keys && r.keys.length) tracks.push({ kind: "rot", els, keys: r.keys, dur });
+      }
+      for (const p of cl.positions || []) {
+        const els = bindTarget(p.path);
+        if (els && p.keys && p.keys.length) tracks.push({ kind: "pos", els, keys: p.keys, dur });
+      }
+      for (const s of cl.scales || []) {
+        const els = bindTarget(s.path);
+        if (els && s.keys && s.keys.length) tracks.push({ kind: "scl", els, keys: s.keys, dur });
+      }
+      for (const f of cl.floats || []) {
+        const attr = String(f.attribute || "");
+        if (attr === "m_Color.a" || attr === "m_alpha" || attr === "m_IsActive") {
+          const els = bindTarget(f.path);
+          if (els && f.keys && f.keys.length) tracks.push({ kind: attr, els, keys: f.keys, dur });
+        }
+      }
+    }
+    if (!tracks.length) return;
+
+    const t0 = performance.now();
+    const tick = (now) => {
+      if (!stage.isConnected) {
+        stopBuiltGearAnimation();
+        return;
+      }
+      const elapsed = (now - t0) / 1000;
+      const stateByEl = new Map();
+      const getSt = (el) => {
+        let st = stateByEl.get(el);
+        if (!st) {
+          st = {
+            x: Number(el.dataset.bx),
+            y: Number(el.dataset.by),
+            sx: Number(el.dataset.bsx),
+            sy: Number(el.dataset.bsy),
+            rot: Number(el.dataset.brot),
+            alpha: Number(el.dataset.balpha),
+            active: true,
+          };
+          stateByEl.set(el, st);
+        }
+        return st;
+      };
+
+      for (const tr of tracks) {
+        const lt = elapsed % tr.dur;
+        if (tr.kind === "rot") {
+          const q = evalCurve(tr.keys, lt, true);
+          if (q) {
+            const deg = (2 * Math.atan2(Number(q.z || 0), Number(q.w || 1)) * 180) / Math.PI;
+            for (const el of tr.els) getSt(el).rot = deg;
+          }
+        } else if (tr.kind === "pos") {
+          const v = evalCurve(tr.keys, lt, true);
+          const v0 = (tr.keys[0] && tr.keys[0].value) || {};
+          if (v) {
+            const dx = Number(v.x || 0) - Number(v0.x || 0);
+            const dy = Number(v.y || 0) - Number(v0.y || 0);
+            if (Math.abs(dx) < 600 && Math.abs(dy) < 600) {
+              for (const el of tr.els) {
+                const st = getSt(el);
+                st.x = Number(el.dataset.bx) + dx;
+                st.y = Number(el.dataset.by) + dy;
+              }
+            }
+          }
+        } else if (tr.kind === "scl") {
+          const v = evalCurve(tr.keys, lt, true);
+          if (v) {
+            for (const el of tr.els) {
+              const st = getSt(el);
+              st.sx = Number(v.x ?? 1);
+              st.sy = Number(v.y ?? 1);
+            }
+          }
+        } else if (tr.kind === "m_Color.a" || tr.kind === "m_alpha") {
+          const a = evalCurve(tr.keys, lt, false);
+          if (a !== null) {
+            for (const el of tr.els) getSt(el).alpha = Math.max(0, Math.min(1, Number(a)));
+          }
+        } else if (tr.kind === "m_IsActive") {
+          const act = evalCurve(tr.keys, lt, false);
+          if (act !== null) {
+            for (const el of tr.els) getSt(el).active = Number(act) >= 0.5;
+          }
+        }
+      }
+
+      for (const [el, st] of stateByEl.entries()) {
+        const bw = Number(el.dataset.bw);
+        const bh = Number(el.dataset.bh);
+        const bpx = Number(el.dataset.bpx);
+        const bpy = Number(el.dataset.bpy);
+        const stretch = el.dataset.stretch === "1";
+        const dw = bw * Math.abs(st.sx) * scale;
+        const dh = (stretch ? 1080 : bh * Math.abs(st.sy)) * scale;
+        const left = cx + st.x * scale - bpx * dw;
+        const top = cy - st.y * scale - (1 - bpy) * dh;
+        el.style.left = `${left.toFixed(1)}px`;
+        el.style.top = `${top.toFixed(1)}px`;
+        el.style.width = `${dw.toFixed(1)}px`;
+        el.style.height = `${dh.toFixed(1)}px`;
+        el.style.opacity = st.active ? String(st.alpha) : "0";
+        const tf = [];
+        if (el.dataset.flipx === "1" || st.sx < 0) tf.push("scaleX(-1)");
+        if (el.dataset.flipy === "1" || st.sy < 0) tf.push("scaleY(-1)");
+        if (Math.abs(st.rot) > 0.01) tf.push(`rotate(${(-st.rot).toFixed(1)}deg)`);
+        el.style.transform = tf.join(" ");
+      }
+
+      builtGearRafId = requestAnimationFrame(tick);
+    };
+    builtGearRafId = requestAnimationFrame(tick);
   }
 
   let coolbombAnimTimer = null;
@@ -2129,20 +2318,14 @@
       `;
     } else if (insp.kind === "gear") {
       const layers = insp.previewLayers || [];
-      const hasAnimClip =
-        insp.previewType === "gear_anim" &&
-        layers.some((k) => /\.(webp|gif)$/i.test(k));
       const builtHtml =
-        !hasAnimClip &&
         insp.gearManifest &&
         (insp.gearManifest.bg ||
           (Array.isArray(insp.gearManifest.frameLayers) && insp.gearManifest.frameLayers.length > 0))
-          ? renderBuiltGearStage(insp.gearManifest, insp.prefix, 340, 210)
+          ? renderBuiltGearStage(insp.gearManifest, insp.prefix, 340, 260)
           : "";
       const stageHeight =
-        hasAnimClip || insp.previewType === "mode_theme" || insp.previewType === "video"
-          ? "210px"
-          : "152px";
+        insp.previewType === "mode_theme" || insp.previewType === "video" ? "210px" : "152px";
       const stageHtml = builtHtml
         ? builtHtml
         : `<div class="gear-preview-stage" style="height:${stageHeight};border-radius:6px;border:1px solid var(--border);margin-bottom:10px;">
@@ -2216,6 +2399,11 @@
       `;
     }
     startCoolBombAnimations();
+    if (insp.kind === "gear" && insp.gearAnimations) {
+      startBuiltGearAnimation(insp.gearAnimations);
+    } else {
+      stopBuiltGearAnimation();
+    }
   }
 
   function renderActionsFooter() {
