@@ -2519,12 +2519,12 @@
       btn.classList.toggle("active", Number(btn.dataset.themeModeIdx) === nextIdx);
     });
 
-    themeSimPlaySfx([
-      "audio/se_mode_change.ogg",
-      "audio/se_transition_01.ogg",
-      "Assets/SFX/se_mode_change.ogg",
-    ]);
-    themeSimPlayVocal([`audio/se_${nextMode}.ogg`]);
+    const isLiveS7 = themeSimState.prefix.toLowerCase().includes("/live/");
+    themeSimPlaySfx(
+      isLiveS7
+        ? ["audio/se_transition_01.ogg", "Assets/SFX/se_mode_change.ogg"]
+        : ["audio/se_mode_change.ogg", "Assets/SFX/se_mode_change.ogg"]
+    );
 
     const curBg = themeSimFindFile([`modes/${curMode}/bg.png`, `modes/${curMode}/preview.webp`]);
     const curLogo = themeSimFindFile([`modes/${curMode}/logo.png`]);
