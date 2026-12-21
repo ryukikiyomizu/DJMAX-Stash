@@ -2169,6 +2169,7 @@
     modeIndex: 0,
     loopVariant: 1,
     activeSlot: "A",
+    switchToken: 0,
     transitioning: false,
     transitionTimer: null,
     voiceTimer: null,
@@ -2428,6 +2429,30 @@
     } catch (_) {}
   }
 
+  function themeSimFadeAudio(audioEl, targetVol, durationMs) {
+    if (!audioEl) return;
+    if (audioEl._fadeTimer) {
+      clearTimeout(audioEl._fadeTimer);
+      audioEl._fadeTimer = null;
+    }
+    const startVol = Number(audioEl.volume ?? targetVol);
+    const steps = Math.max(1, Math.round(durationMs / 30));
+    let step = 0;
+    const tick = () => {
+      step++;
+      const u = Math.min(1, step / steps);
+      try {
+        audioEl.volume = Math.max(0, Math.min(1, startVol + (targetVol - startVol) * u));
+      } catch (_) {}
+      if (u < 1) {
+        audioEl._fadeTimer = setTimeout(tick, 30);
+      } else {
+        audioEl._fadeTimer = null;
+      }
+    };
+    audioEl._fadeTimer = setTimeout(tick, 30);
+  }
+
   function themeSimPlayOut() {
     const modes = themeSimState.modes;
     if (!modes.length) return;
@@ -2446,6 +2471,8 @@
 
     if (outKey) {
       themeSimState.transitioning = true;
+      themeSimFadeAudio(themeSimState.bgmAudio, 0.0, 350);
+      themeSimFadeAudio(themeSimState.modeLoopAudio, 0.0, 350);
       outVid.loop = false;
       outVid.muted = true;
       outVid.src = buildAssetUrl(outKey);
@@ -2459,6 +2486,10 @@
           outVid.removeAttribute("src");
           outVid.load();
         } catch (_) {}
+        if (!themeSimState.muted) {
+          themeSimFadeAudio(themeSimState.bgmAudio, 0.35, 450);
+          themeSimFadeAudio(themeSimState.modeLoopAudio, 0.45, 450);
+        }
       };
       outVid.onended = finishOut;
       outVid.play().catch(finishOut);
@@ -2553,23 +2584,24 @@
       if (slideB) slideB.innerHTML = "";
     };
 
-    // Start decoding ONLY the next video into the standby slot during the 280ms slide (max 2 decoders total)
+    const token = ++themeSimState.switchToken;
+
+    // Start downloading & decoding ONLY the next video into the standby slot during the 280ms slide
     if (nextVideo && wantedKey) {
       nextVideo.loop = true;
       nextVideo.muted = true;
+      nextVideo.preload = "auto";
       nextVideo.src = buildAssetUrl(wantedKey);
       nextVideo.load();
     }
 
     const activateNextVideo = () => {
+      if (themeSimState.switchToken !== token) return;
       themeSimState.transitioning = false;
       themeSimState.activeSlot = nextSlot;
 
-      const swapIn = () => {
-        if (nextVideo) {
-          nextVideo.classList.add("active");
-          nextVideo.play().catch(() => {});
-        }
+      const finishReveal = () => {
+        if (themeSimState.switchToken !== token) return;
         hideSlideOverlay();
         if (curVideo && curVideo !== nextVideo) {
           curVideo.classList.remove("active");
@@ -2582,17 +2614,25 @@
       };
 
       if (nextVideo && wantedKey) {
-        if (nextVideo.readyState >= 2) {
-          swapIn();
+        nextVideo.classList.add("active");
+        let revealed = false;
+        const rev = () => {
+          if (revealed || themeSimState.switchToken !== token) return;
+          revealed = true;
+          finishReveal();
+        };
+        if (typeof nextVideo.requestVideoFrameCallback === "function") {
+          nextVideo.requestVideoFrameCallback(() => rev());
         } else {
-          let done = false;
-          const rev = () => { if (!done) { done = true; swapIn(); } };
-          nextVideo.addEventListener("loadeddata", rev, { once: true });
-          nextVideo.addEventListener("canplay", rev, { once: true });
-          setTimeout(rev, 700);
+          nextVideo.addEventListener("timeupdate", rev, { once: true });
+          nextVideo.addEventListener("playing", rev, { once: true });
         }
+        nextVideo.addEventListener("error", rev, { once: true });
+        nextVideo.play().catch(() => {
+          // If autoplay blocked or failed, keep bg+logo visible instead of flashing black
+        });
       } else {
-        swapIn();
+        finishReveal();
       }
       themeSimStartModeLoopAudio(nextMode);
       themeSimStartBgm(nextMode);
@@ -2688,8 +2728,9 @@
     const curMode = modes[themeSimState.modeIndex];
     themeSimState.activeSlot = "A";
     const curLoopKey = themeSimLoopKeyFor(curMode, themeSimState.loopVariant);
+    const curBgKey = themeSimFindFile([`modes/${curMode}/bg.png`, `modes/${curMode}/preview.webp`]);
     const videosHtml = `
-      <video id="themeSimVideoA" class="theme-sim-video active" ${curLoopKey ? `src="${escapeHtml(buildAssetUrl(curLoopKey))}"` : ""} preload="auto" autoplay loop muted playsinline></video>
+      <video id="themeSimVideoA" class="theme-sim-video active" ${curLoopKey ? `src="${escapeHtml(buildAssetUrl(curLoopKey))}"` : ""} ${curBgKey ? `poster="${escapeHtml(buildAssetUrl(curBgKey))}"` : ""} preload="auto" autoplay loop muted playsinline></video>
       <video id="themeSimVideoB" class="theme-sim-video" preload="none" loop muted playsinline></video>
     `;
 
@@ -5422,6 +5463,22 @@
       } else if (e.altKey && e.key === "ArrowUp") {
         e.preventDefault();
         $("btnNavUp").click();
+      } else if (
+        !e.altKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        (e.key === "ArrowLeft" || e.key === "ArrowRight") &&
+        state.inspector.active &&
+        state.inspector.kind === "gear" &&
+        state.inspector.previewType === "ui_theme_interactive" &&
+        themeSimState.modes.length > 1
+      ) {
+        const tag = document.activeElement ? document.activeElement.tagName : "";
+        if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") {
+          e.preventDefault();
+          const dir = e.key === "ArrowRight" ? 1 : -1;
+          themeSimSwitchMode(themeSimState.modeIndex + dir, dir);
+        }
       } else if (e.key === "F5") {
         e.preventDefault();
         if (!state.scanBusy) $("btnRefresh").click();
