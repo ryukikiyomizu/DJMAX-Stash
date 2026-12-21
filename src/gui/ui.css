@@ -1957,6 +1957,25 @@ table.sheet-table .sheet-freeze-3 {
   gap: 4px;
   z-index: 4;
 }
+.theme-sim-dialog {
+  position: absolute;
+  bottom: 36px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 86%;
+  padding: 5px 10px;
+  border-radius: 6px;
+  background: rgba(10, 12, 18, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #f3f6fb;
+  font-size: 11px;
+  line-height: 1.35;
+  text-align: center;
+  white-space: pre-line;
+  pointer-events: none;
+  z-index: 4;
+  display: none;
+}
 .theme-sim-slide-track {
   position: absolute;
   inset: 0;

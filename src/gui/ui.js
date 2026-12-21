@@ -2186,6 +2186,8 @@
     bgmLoadToken: 0,
     filesSet: new Set(),
     filesList: [],
+    dialogs: null,
+    dialogsPrefix: "",
     bgmStartedForPrefix: "",
     preloadedPrefix: "",
     preloadedImages: [],
@@ -2627,6 +2629,60 @@
     }
   }
 
+  function themeSimLoadDialogs() {
+    const pNorm = themeSimState.prefix;
+    if (themeSimState.dialogsPrefix === pNorm) return;
+    themeSimState.dialogsPrefix = pNorm;
+    themeSimState.dialogs = null;
+    const key = themeSimFindFile(["dialogs.json"]);
+    if (!key || typeof XMLHttpRequest !== "function") return;
+    try {
+      const xhr = new XMLHttpRequest();
+      xhr.open("GET", buildAssetUrl(key), true);
+      xhr.onload = () => {
+        if (themeSimState.dialogsPrefix !== pNorm) return;
+        if (xhr.status >= 200 && xhr.status < 300) {
+          try {
+            themeSimState.dialogs = JSON.parse(xhr.responseText);
+            themeSimBindDialogSync();
+          } catch (_) {}
+        }
+      };
+      xhr.send();
+    } catch (_) {}
+  }
+
+  function themeSimBindDialogSync() {
+    const box = $("themeSimDialog");
+    if (!box) return;
+    const mode = themeSimState.modes[themeSimState.modeIndex];
+    const cues = themeSimState.dialogs && mode ? themeSimState.dialogs[mode] : null;
+    if (!cues || !cues.length) {
+      box.style.display = "none";
+      box.textContent = "";
+      return;
+    }
+    const vid = themeSimSlotEl(themeSimState.activeSlot);
+    if (!vid) return;
+    const updateCaption = () => {
+      if (!box.isConnected) return;
+      const t = Number(vid.currentTime || 0);
+      let active = null;
+      for (let i = 0; i < cues.length; i++) {
+        if (cues[i].time <= t) active = cues[i];
+        else break;
+      }
+      if (active && active.text && t - active.time <= 6.5) {
+        box.textContent = active.text;
+        box.style.display = "block";
+      } else {
+        box.style.display = "none";
+      }
+    };
+    vid.ontimeupdate = updateCaption;
+    updateCaption();
+  }
+
   function themeSimSlotEl(slot) {
     return $("themeSimVideo" + slot);
   }
@@ -2781,6 +2837,7 @@
         }
         themeSimSyncNeighborSlots();
         themeSimStartVoiceLoop(nextMode, themeSimState.loopVariant);
+        themeSimBindDialogSync();
       };
 
       if (nextVideo && wantedKey) {
@@ -2956,6 +3013,7 @@
         <button type="button" class="theme-sim-ctrl" id="btnThemeSimFull" title="Toggle Fullscreen">⛶</button>
       </div>
       ${extraBarHtml}
+      <div id="themeSimDialog" class="theme-sim-dialog"></div>
       <div class="theme-sim-modes">${pillsHtml}</div>
     </div>`;
   }
@@ -3260,6 +3318,8 @@
       themeSimStartVoiceLoop(m, themeSimState.loopVariant);
       preloadThemeAssets();
       themeSimSyncNeighborSlots();
+      themeSimLoadDialogs();
+      themeSimBindDialogSync();
     }
   }
 
