@@ -720,6 +720,12 @@
 
   // ---- Media Preview Player Controller ----
   function stopActivePlayer(rerender = false) {
+    stopThemeSimAudio();
+    if (inlineSfxAudio) {
+      try { inlineSfxAudio.pause(); } catch (_) {}
+      inlineSfxAudio = null;
+      inlineSfxUrl = "";
+    }
     if (activeAudioEl) {
       try {
         activeAudioEl.pause();
@@ -2078,6 +2084,18 @@
       return `<div class="asset-stage-empty"><span>SFX / BGM</span><span style="color:${escapeHtml(accent)};font-family:var(--font-mono);">OGG</span></div>`;
     }
 
+    if (ptype === "ui_theme_interactive") {
+      const thumb = layers.find((k) => /\.(webp|png|jpg|gif)$/i.test(k)) || layers[0];
+      if (!isInsp) {
+        return thumb
+          ? `<div class="asset-stage-single" style="padding:0;">
+              <img src="${escapeHtml(buildAssetUrl(thumb))}" alt="${escapeHtml(title)}" loading="lazy" style="width:100%;height:100%;object-fit:cover;" />
+            </div>`
+          : `<div class="asset-stage-empty"><span>UI THEME</span><span style="color:${escapeHtml(accent)};font-family:var(--font-mono);">INTERACTIVE</span></div>`;
+      }
+      return renderInteractiveThemeStage(opts.prefix || "", layers, opts.files || [], title, accent);
+    }
+
     if (ptype === "ui_theme") {
       return `<div class="asset-stage-empty">
         <span style="display:inline-block;width:36px;height:14px;border-radius:4px;background:${escapeHtml(accent)};border:1px solid var(--border);"></span>
@@ -2119,6 +2137,201 @@
       <img src="${escapeHtml(buildAssetUrl(layers[0]))}" alt="${escapeHtml(title)}" loading="lazy" />
     </div>`;
   }
+
+  let themeSimState = {
+    prefix: "",
+    modes: [],
+    modeIndex: 0,
+    transitioning: false,
+    transitionTimer: null,
+    muted: false,
+    sfxAudio: null,
+    bgmAudio: null,
+    filesSet: new Set(),
+  };
+
+  function stopThemeSimAudio() {
+    if (themeSimState.transitionTimer) {
+      clearTimeout(themeSimState.transitionTimer);
+      themeSimState.transitionTimer = null;
+    }
+    if (themeSimState.sfxAudio) {
+      try { themeSimState.sfxAudio.pause(); } catch (_) {}
+      themeSimState.sfxAudio = null;
+    }
+    if (themeSimState.bgmAudio) {
+      try { themeSimState.bgmAudio.pause(); } catch (_) {}
+      themeSimState.bgmAudio = null;
+    }
+    themeSimState.transitioning = false;
+  }
+
+  function themeSimFindFile(suffixes) {
+    const p = themeSimState.prefix;
+    for (const suf of suffixes) {
+      const full = p + suf;
+      if (themeSimState.filesSet.size === 0 || themeSimState.filesSet.has(full.toLowerCase())) {
+        return full;
+      }
+    }
+    return null;
+  }
+
+  function themeSimPlaySfx(candidates) {
+    if (themeSimState.muted) return;
+    const key = themeSimFindFile(candidates);
+    if (!key) return;
+    if (themeSimState.sfxAudio) {
+      try { themeSimState.sfxAudio.pause(); } catch (_) {}
+    }
+    try {
+      const a = new Audio(buildAssetUrl(key));
+      a.volume = 0.7;
+      themeSimState.sfxAudio = a;
+      a.play().catch(() => {});
+    } catch (_) {}
+  }
+
+  function themeSimStartBgm(mode) {
+    if (themeSimState.bgmAudio) {
+      try { themeSimState.bgmAudio.pause(); } catch (_) {}
+      themeSimState.bgmAudio = null;
+    }
+    if (themeSimState.muted) return;
+    const key = themeSimFindFile([`audio/bgm_${mode}.ogg`, "audio/bgm_main.ogg"]);
+    if (!key) return;
+    try {
+      const a = new Audio(buildAssetUrl(key));
+      a.loop = true;
+      a.volume = 0.35;
+      themeSimState.bgmAudio = a;
+      a.play().catch(() => {});
+    } catch (_) {}
+  }
+
+  function themeSimSwitchMode(targetIndex, dir) {
+    const modes = themeSimState.modes;
+    if (!modes.length) return;
+    const nextIdx = ((targetIndex % modes.length) + modes.length) % modes.length;
+    if (nextIdx === themeSimState.modeIndex && !themeSimState.transitioning) return;
+    const curMode = modes[themeSimState.modeIndex];
+    const nextMode = modes[nextIdx];
+    const video = $("themeSimVideo");
+    const logo = $("themeSimLogo");
+    if (!video) return;
+
+    if (themeSimState.transitionTimer) {
+      clearTimeout(themeSimState.transitionTimer);
+      themeSimState.transitionTimer = null;
+    }
+
+    const enterNext = () => {
+      themeSimState.transitioning = false;
+      themeSimState.modeIndex = nextIdx;
+      const loopKey = themeSimFindFile([`modes/${nextMode}/loop.mp4`]);
+      const bgKey = themeSimFindFile([`modes/${nextMode}/bg.png`, `modes/${nextMode}/preview.webp`]);
+      const logoKey = themeSimFindFile([`modes/${nextMode}/logo.png`]);
+
+      video.onended = null;
+      if (loopKey) {
+        video.src = buildAssetUrl(loopKey);
+        video.loop = true;
+        video.muted = true;
+        video.play().catch(() => {});
+      }
+      if (bgKey) {
+        video.poster = buildAssetUrl(bgKey);
+      }
+      if (logo) {
+        if (logoKey) {
+          logo.style.display = "block";
+          logo.classList.remove("slide-out-left", "slide-out-right", "slide-in-left", "slide-in-right");
+          logo.src = buildAssetUrl(logoKey);
+          void logo.offsetWidth;
+          logo.classList.add(dir >= 0 ? "slide-in-right" : "slide-in-left");
+        } else {
+          logo.style.display = "none";
+        }
+      }
+      document.querySelectorAll("[data-theme-mode-idx]").forEach((btn) => {
+        btn.classList.toggle("active", Number(btn.dataset.themeModeIdx) === nextIdx);
+      });
+      themeSimPlaySfx([`audio/se_${nextMode}.ogg`]);
+      themeSimStartBgm(nextMode);
+    };
+
+    const outKey = themeSimFindFile([`modes/${curMode}/out.mp4`]);
+    themeSimPlaySfx([`audio/se_${curMode}_out.ogg`]);
+    if (logo) {
+      logo.classList.remove("slide-in-left", "slide-in-right", "slide-out-left", "slide-out-right");
+      logo.classList.add(dir >= 0 ? "slide-out-left" : "slide-out-right");
+    }
+
+    if (outKey) {
+      themeSimState.transitioning = true;
+      video.loop = false;
+      video.src = buildAssetUrl(outKey);
+      video.onended = () => enterNext();
+      video.play().catch(() => enterNext());
+      themeSimState.transitionTimer = setTimeout(() => {
+        if (themeSimState.transitioning) enterNext();
+      }, 2200);
+    } else {
+      enterNext();
+    }
+  }
+
+  function renderInteractiveThemeStage(prefix, layers, files, title, accent) {
+    const modeOrder = ["freestyle", "online", "mission", "air", "collection", "ranking"];
+    const pNorm = prefix.endsWith("/") ? prefix : prefix + "/";
+    const fset = new Set();
+    for (const f of files || []) {
+      if (f && f.key) fset.add(String(f.key).toLowerCase());
+    }
+    for (const l of layers || []) {
+      if (l) fset.add(String(l).toLowerCase());
+    }
+    const availModes = modeOrder.filter(
+      (m) =>
+        fset.size === 0 ||
+        fset.has((pNorm + `modes/${m}/loop.mp4`).toLowerCase()) ||
+        fset.has((pNorm + `modes/${m}/bg.png`).toLowerCase())
+    );
+    const modes = availModes.length ? availModes : ["freestyle"];
+
+    if (themeSimState.prefix !== pNorm) {
+      stopThemeSimAudio();
+      themeSimState.prefix = pNorm;
+      themeSimState.modeIndex = 0;
+    }
+    themeSimState.modes = modes;
+    themeSimState.filesSet = fset;
+    if (themeSimState.modeIndex >= modes.length) themeSimState.modeIndex = 0;
+
+    const curMode = modes[themeSimState.modeIndex];
+    const loopKey = themeSimFindFile([`modes/${curMode}/loop.mp4`]);
+    const bgKey = themeSimFindFile([`modes/${curMode}/bg.png`, `modes/${curMode}/preview.webp`]);
+    const logoKey = themeSimFindFile([`modes/${curMode}/logo.png`]);
+
+    const pillsHtml = modes
+      .map(
+        (m, i) =>
+          `<button type="button" class="theme-mode-pill${i === themeSimState.modeIndex ? " active" : ""}" data-theme-mode-idx="${i}">${escapeHtml(m.toUpperCase())}</button>`
+      )
+      .join("");
+
+    return `<div class="theme-sim-stage" style="--theme-accent:${escapeHtml(accent)};">
+      <video id="themeSimVideo" class="theme-sim-video" ${loopKey ? `src="${escapeHtml(buildAssetUrl(loopKey))}"` : ""} ${bgKey ? `poster="${escapeHtml(buildAssetUrl(bgKey))}"` : ""} autoplay loop muted playsinline></video>
+      ${logoKey ? `<img id="themeSimLogo" class="theme-sim-logo" src="${escapeHtml(buildAssetUrl(logoKey))}" alt="${escapeHtml(title)}" />` : `<img id="themeSimLogo" class="theme-sim-logo" style="display:none;" alt="" />`}
+      <button type="button" class="theme-sim-nav left" data-theme-dir="-1" title="Previous mode (Left)">◀</button>
+      <button type="button" class="theme-sim-nav right" data-theme-dir="1" title="Next mode (Right)">▶</button>
+      <button type="button" class="theme-sim-mute" id="btnThemeSimMute" title="Toggle Theme SFX & BGM">${themeSimState.muted ? "🔇 Muted" : "🔊 Audio"}</button>
+      <div class="theme-sim-modes">${pillsHtml}</div>
+    </div>`;
+  }
+
+  let inlineSfxAudio = null;
+  let inlineSfxUrl = "";
 
   function inspectGearEntry(gear) {
     if (!gear) return;
@@ -2325,7 +2538,11 @@
           ? renderBuiltGearStage(insp.gearManifest, insp.prefix, 340, 260)
           : "";
       const stageHeight =
-        insp.previewType === "mode_theme" || insp.previewType === "video" ? "210px" : "152px";
+        insp.previewType === "mode_theme" ||
+        insp.previewType === "video" ||
+        insp.previewType === "ui_theme_interactive"
+          ? "210px"
+          : "152px";
       const stageHtml = builtHtml
         ? builtHtml
         : `<div class="gear-preview-stage" style="height:${stageHeight};border-radius:6px;border:1px solid var(--border);margin-bottom:10px;">
@@ -2334,6 +2551,8 @@
               previewType: insp.previewType,
               category: insp.subtitle,
               layers,
+              files: insp.files,
+              prefix: insp.prefix,
               title: insp.title,
               accentColor: insp.accentColor,
               fileCount: insp.files.length,
@@ -3195,8 +3414,39 @@
     });
 
     if (filtered.length === 0) {
+      grid.classList.remove("sfx-list-mode");
       grid.innerHTML =
         '<div class="tree-empty"><div>No gears or assets match current filter</div></div>';
+      return;
+    }
+
+    const isSfxList = state.gearsCategory === "SFX & Audio";
+    grid.classList.toggle("sfx-list-mode", isSfxList);
+
+    if (isSfxList) {
+      grid.innerHTML = filtered
+        .map((g) => {
+          const isChk = state.gearsChecked.has(g.prefix);
+          const isInsp =
+            state.inspector.active &&
+            state.inspector.kind === "gear" &&
+            state.inspector.prefix === g.prefix;
+          const st = g.local_status ? g.local_status.status : "missing";
+          const audioKey = (g.preview_layers && g.preview_layers[0]) || g.prefix;
+          const audioUrl = buildAssetUrl(audioKey);
+          const isPlaying = inlineSfxUrl === audioUrl && inlineSfxAudio && !inlineSfxAudio.paused;
+          const fname = audioKey.split("/").pop();
+          return `
+            <div class="sfx-row${isChk ? " checked" : ""}${isInsp ? " inspected" : ""}" data-role="gear-card" data-gear-prefix="${escapeHtml(g.prefix)}" data-gear-id="${escapeHtml(g.id)}">
+              <span class="chk${isChk ? " on" : ""}" data-role="gear-check" data-gear-prefix="${escapeHtml(g.prefix)}">${isChk ? ICONS.check : ""}</span>
+              <button type="button" class="btn btn-xs sfx-play-btn${isPlaying ? " btn-accent" : ""}" data-sfx-play="${escapeHtml(audioUrl)}" title="Play / Stop">${isPlaying ? "■" : "▶"}</button>
+              <span class="sfx-name" title="${escapeHtml(g.display_name)}">${escapeHtml(g.display_name)}</span>
+              <span class="sfx-file">${escapeHtml(fname)}</span>
+              ${badgeHtml(st)}
+            </div>
+          `;
+        })
+        .join("");
       return;
     }
 
@@ -3948,6 +4198,33 @@
         return;
       }
 
+      const themeNav = e.target.closest("[data-theme-dir]");
+      if (themeNav) {
+        const dir = Number(themeNav.dataset.themeDir) || 1;
+        themeSimSwitchMode(themeSimState.modeIndex + dir, dir);
+        return;
+      }
+
+      const themeModeBtn = e.target.closest("[data-theme-mode-idx]");
+      if (themeModeBtn) {
+        const idx = Number(themeModeBtn.dataset.themeModeIdx);
+        const dir = idx >= themeSimState.modeIndex ? 1 : -1;
+        themeSimSwitchMode(idx, dir);
+        return;
+      }
+
+      if (e.target.closest("#btnThemeSimMute")) {
+        themeSimState.muted = !themeSimState.muted;
+        const b = $("btnThemeSimMute");
+        if (b) b.textContent = themeSimState.muted ? "🔇 Muted" : "🔊 Audio";
+        if (themeSimState.muted) {
+          stopThemeSimAudio();
+        } else if (themeSimState.modes.length) {
+          themeSimStartBgm(themeSimState.modes[themeSimState.modeIndex]);
+        }
+        return;
+      }
+
       const animClipBtn = e.target.closest("[data-anim-clip]");
       if (animClipBtn) {
         const img = $("inspAnimImg");
@@ -4407,6 +4684,36 @@
       renderGears();
     });
     $("gearsGrid").addEventListener("click", (e) => {
+      const sfxBtn = e.target.closest("[data-sfx-play]");
+      if (sfxBtn) {
+        e.stopPropagation();
+        const url = sfxBtn.dataset.sfxPlay;
+        if (inlineSfxAudio && inlineSfxUrl === url && !inlineSfxAudio.paused) {
+          try { inlineSfxAudio.pause(); } catch (_) {}
+          inlineSfxAudio = null;
+          inlineSfxUrl = "";
+          renderGears();
+          return;
+        }
+        if (inlineSfxAudio) {
+          try { inlineSfxAudio.pause(); } catch (_) {}
+        }
+        try {
+          const a = new Audio(url);
+          inlineSfxAudio = a;
+          inlineSfxUrl = url;
+          a.onended = () => {
+            if (inlineSfxUrl === url) {
+              inlineSfxAudio = null;
+              inlineSfxUrl = "";
+              renderGears();
+            }
+          };
+          a.play().catch(() => {});
+        } catch (_) {}
+        renderGears();
+        return;
+      }
       const chk = e.target.closest('[data-role="gear-check"]');
       if (chk) {
         const pfx = chk.dataset.gearPrefix;
