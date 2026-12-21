@@ -2407,20 +2407,35 @@
     const startNextLoop = () => {
       themeSimState.transitioning = false;
       if (track) track.style.display = "none";
+      if (slideA) slideA.innerHTML = "";
+      if (slideB) slideB.innerHTML = "";
       video.onended = null;
+      video.removeAttribute("poster");
       if (nextLoop) {
-        video.src = buildAssetUrl(nextLoop);
+        const nextUrl = buildAssetUrl(nextLoop);
+        if (video.getAttribute("src") !== nextUrl) {
+          video.src = nextUrl;
+        }
         video.loop = true;
         video.muted = true;
+        try { video.currentTime = 0; } catch (_) {}
         video.play().catch(() => {});
       }
-      if (nextBg) video.poster = buildAssetUrl(nextBg);
       themeSimStartModeLoopAudio(nextMode);
       themeSimStartBgm(nextMode);
     };
 
     if (track && slideA && slideB && (curBg || nextBg)) {
       themeSimState.transitioning = true;
+      // Pre-load next loop video during the slide so frame 0 plays immediately when slide ends
+      video.removeAttribute("poster");
+      if (nextLoop) {
+        video.pause();
+        video.loop = true;
+        video.muted = true;
+        video.src = buildAssetUrl(nextLoop);
+        video.load();
+      }
       fillPanel(slideA, curBg, curLogo);
       fillPanel(slideB, nextBg, nextLogo);
       track.style.display = "block";
@@ -2429,12 +2444,12 @@
       slideA.style.transform = "translateX(0%)";
       slideB.style.transform = dir >= 0 ? "translateX(100%)" : "translateX(-100%)";
       void track.offsetWidth;
-      const curve = "transform 380ms cubic-bezier(0.22, 1, 0.36, 1)";
+      const curve = "transform 300ms cubic-bezier(0.22, 1, 0.36, 1)";
       slideA.style.transition = curve;
       slideB.style.transition = curve;
       slideA.style.transform = dir >= 0 ? "translateX(-100%)" : "translateX(100%)";
       slideB.style.transform = "translateX(0%)";
-      themeSimState.transitionTimer = setTimeout(startNextLoop, 390);
+      themeSimState.transitionTimer = setTimeout(startNextLoop, 305);
     } else {
       startNextLoop();
     }
