@@ -2397,15 +2397,19 @@
     const nextLogo = themeSimFindFile([`modes/${nextMode}/logo.png`]);
     const nextLoop = themeSimFindFile([`modes/${nextMode}/loop.mp4`]);
 
-    const fillPanel = (el, bgKey, logoKey) => {
+    const bgA = $("themeSimBgA");
+    const bgB = $("themeSimBgB");
+    const fillLogo = (el, logoKey) => {
       if (!el) return;
-      el.innerHTML =
-        (bgKey ? `<img class="theme-slide-bg" src="${escapeHtml(buildAssetUrl(bgKey))}" alt="" />` : "") +
-        (logoKey ? `<img class="theme-slide-logo" src="${escapeHtml(buildAssetUrl(logoKey))}" alt="" />` : "");
+      el.innerHTML = logoKey
+        ? `<img class="theme-slide-logo" src="${escapeHtml(buildAssetUrl(logoKey))}" alt="" />`
+        : "";
     };
 
     const hideSlideOverlay = () => {
       if (track) track.style.display = "none";
+      if (bgA) bgA.removeAttribute("src");
+      if (bgB) bgB.removeAttribute("src");
       if (slideA) slideA.innerHTML = "";
       if (slideB) slideB.innerHTML = "";
     };
@@ -2454,8 +2458,26 @@
         video.src = buildAssetUrl(nextLoop);
         video.load();
       }
-      fillPanel(slideA, curBg, curLogo);
-      fillPanel(slideB, nextBg, nextLogo);
+      if (bgA && bgB) {
+        bgA.style.transition = "none";
+        bgB.style.transition = "none";
+        if (curBg) {
+          bgA.style.display = "block";
+          bgA.src = buildAssetUrl(curBg);
+          bgA.style.opacity = "1";
+        } else {
+          bgA.style.display = "none";
+        }
+        if (nextBg) {
+          bgB.style.display = "block";
+          bgB.src = buildAssetUrl(nextBg);
+          bgB.style.opacity = "0";
+        } else {
+          bgB.style.display = "none";
+        }
+      }
+      fillLogo(slideA, curLogo);
+      fillLogo(slideB, nextLogo);
       track.style.display = "block";
       slideA.style.transition = "none";
       slideB.style.transition = "none";
@@ -2463,6 +2485,12 @@
       slideB.style.transform = dir >= 0 ? "translateX(100%)" : "translateX(-100%)";
       void track.offsetWidth;
       const curve = "transform 300ms cubic-bezier(0.22, 1, 0.36, 1)";
+      if (bgA && bgB && nextBg) {
+        bgA.style.transition = "opacity 300ms ease";
+        bgB.style.transition = "opacity 300ms ease";
+        bgA.style.opacity = "0";
+        bgB.style.opacity = "1";
+      }
       slideA.style.transition = curve;
       slideB.style.transition = curve;
       slideA.style.transform = dir >= 0 ? "translateX(-100%)" : "translateX(100%)";
@@ -2514,6 +2542,8 @@
     return `<div class="theme-sim-stage" style="--theme-accent:${escapeHtml(accent)};">
       <video id="themeSimVideo" class="theme-sim-video" ${loopKey ? `src="${escapeHtml(buildAssetUrl(loopKey))}"` : ""} ${bgKey ? `poster="${escapeHtml(buildAssetUrl(bgKey))}"` : ""} autoplay loop muted playsinline></video>
       <div id="themeSimSlideTrack" class="theme-sim-slide-track" style="display:none;">
+        <img id="themeSimBgA" class="theme-slide-bg" alt="" />
+        <img id="themeSimBgB" class="theme-slide-bg" alt="" />
         <div id="themeSimSlideA" class="theme-sim-slide-panel"></div>
         <div id="themeSimSlideB" class="theme-sim-slide-panel"></div>
       </div>
