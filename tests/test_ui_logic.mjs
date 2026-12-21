@@ -1523,6 +1523,108 @@ console.log("3. Real ui.js DOM & IPC behavioral tests");
     doc.getElementById("inspPopulated").innerHTML.includes("#C79855")
   );
 
+  // Interactive UI Theme simulator: multi-video pool, loop variants, 4B-8B SFX, Left/Right vs Out, SFX list view
+  h.emitEvent({
+    type: "gears_assets_loaded",
+    entries: [
+      {
+        id: "uitheme_live",
+        display_name: "LIVE (S7)",
+        category: "UI Themes",
+        accent_color: "#4cc9f0",
+        file_count: 100,
+        prefix: "Assets/UIThemes/live/",
+        thumbnail_key: "Assets/UIThemes/live/modes/freestyle/bg.png",
+        preview_type: "ui_theme_interactive",
+        preview_layers: [
+          "Assets/UIThemes/live/modes/freestyle/bg.png",
+          "Assets/UIThemes/live/modes/freestyle/loop_1.mp4",
+        ],
+        local_status: { status: "missing" },
+      },
+      {
+        id: "se_mode_change",
+        display_name: "se_mode_change",
+        category: "SFX & Audio",
+        accent_color: "#7aa8e8",
+        file_count: 1,
+        prefix: "Assets/SFX/se_mode_change.ogg",
+        thumbnail_key: null,
+        preview_type: "audio",
+        preview_layers: ["Assets/SFX/se_mode_change.ogg"],
+        local_status: { status: "missing" },
+      },
+    ],
+  });
+
+  // Switch to SFX & Audio tab -> must render list rows (.sfx-row), NOT grid cards (.gear-card)
+  doc.getElementById("gearsTabsBar").querySelector('[data-gcat="SFX & Audio"]').click();
+  check("SFX & Audio renders list layout (.sfx-list-mode / .sfx-row) instead of card grid",
+    gearsGrid.classList.contains("sfx-list-mode") &&
+    gearsGrid.querySelectorAll(".sfx-row").length === 1 &&
+    gearsGrid.querySelectorAll("[data-sfx-play]").length === 1
+  );
+
+  // Switch to UI Themes tab and click LIVE (S7)
+  doc.getElementById("gearsTabsBar").querySelector('[data-gcat="UI Themes"]').click();
+  gearsGrid.querySelector('[data-gear-id="uitheme_live"]').click();
+  h.emitEvent({
+    type: "inspector_loaded",
+    kind: "gear",
+    gear_id: "uitheme_live",
+    display_name: "LIVE (S7)",
+    category: "UI Themes",
+    accent_color: "#4cc9f0",
+    prefix: "Assets/UIThemes/live/",
+    rel_path: "Assets/UIThemes/live",
+    preview_layers: [
+      "Assets/UIThemes/live/modes/freestyle/bg.png",
+      "Assets/UIThemes/live/modes/freestyle/loop_1.mp4",
+    ],
+    modes: [],
+    local: { status: "missing" },
+    total_bytes: 2048,
+    files: [
+      { key: "Assets/UIThemes/live/modes/freestyle/bg.png", display_name: "modes/freestyle/bg.png", tag: "PNG", size: 100 },
+      { key: "Assets/UIThemes/live/modes/freestyle/logo.png", display_name: "modes/freestyle/logo.png", tag: "PNG", size: 100 },
+      { key: "Assets/UIThemes/live/modes/freestyle/loop_1.mp4", display_name: "modes/freestyle/loop_1.mp4", tag: "MP4", size: 100 },
+      { key: "Assets/UIThemes/live/modes/freestyle/loop_2.mp4", display_name: "modes/freestyle/loop_2.mp4", tag: "MP4", size: 100 },
+      { key: "Assets/UIThemes/live/modes/freestyle/out.mp4", display_name: "modes/freestyle/out.mp4", tag: "MP4", size: 100 },
+      { key: "Assets/UIThemes/live/modes/online/bg.png", display_name: "modes/online/bg.png", tag: "PNG", size: 100 },
+      { key: "Assets/UIThemes/live/modes/online/logo.png", display_name: "modes/online/logo.png", tag: "PNG", size: 100 },
+      { key: "Assets/UIThemes/live/modes/online/loop_1.mp4", display_name: "modes/online/loop_1.mp4", tag: "MP4", size: 100 },
+      { key: "Assets/UIThemes/live/modes/online/out.mp4", display_name: "modes/online/out.mp4", tag: "MP4", size: 100 },
+      { key: "Assets/UIThemes/live/audio/bgm_main.ogg", display_name: "audio/bgm_main.ogg", tag: "OGG", size: 100 },
+      { key: "Assets/UIThemes/live/audio/se_transition_01.ogg", display_name: "audio/se_transition_01.ogg", tag: "OGG", size: 100 },
+      { key: "Assets/UIThemes/live/audio/se_4b.ogg", display_name: "audio/se_4b.ogg", tag: "OGG", size: 100 },
+      { key: "Assets/UIThemes/live/audio/voice_freestyle_loop_1_1.ogg", display_name: "audio/voice_freestyle_loop_1_1.ogg", tag: "OGG", size: 100 },
+    ],
+  });
+
+  const poolEl = doc.getElementById("themeSimVideoPool");
+  check("Interactive UI Theme renders multi-video pool, Loop 1/2 variants, 4B SFX, and Out button",
+    Boolean(poolEl) &&
+    poolEl.querySelectorAll(".theme-sim-video[data-sim-mode]").length === 2 &&
+    Boolean(doc.getElementById("themeSimOutVideo")) &&
+    doc.getElementById("inspPopulated").querySelectorAll("[data-theme-variant]").length === 2 &&
+    doc.getElementById("inspPopulated").querySelectorAll("[data-theme-keysfx]").length === 1 &&
+    Boolean(doc.getElementById("btnThemeSimOut"))
+  );
+
+  // Clicking Right (▶) opens slide overlay (bg cross-fade + logo slide) without triggering Out video
+  doc.getElementById("inspPopulated").querySelector('[data-theme-dir="1"]').click();
+  check("UI Theme Right transition activates slide track without triggering Out video",
+    doc.getElementById("themeSimSlideTrack").style.display === "block" &&
+    !doc.getElementById("themeSimOutVideo").classList.contains("active")
+  );
+
+  // Clicking Out button activates #themeSimOutVideo
+  doc.getElementById("btnThemeSimOut").click();
+  check("UI Theme Out button activates dedicated #themeSimOutVideo",
+    doc.getElementById("themeSimOutVideo").classList.contains("active") &&
+    doc.getElementById("themeSimOutVideo").src.includes("out.mp4")
+  );
+
   check("Zero blind 404 fetch probes occurred during UI lifecycle", fetchCalls.length === 0);
 }
 

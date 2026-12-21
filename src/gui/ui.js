@@ -2142,19 +2142,96 @@
     prefix: "",
     modes: [],
     modeIndex: 0,
+    loopVariant: 1,
     transitioning: false,
     transitionTimer: null,
+    voiceTimer: null,
     muted: false,
     sfxAudio: null,
+    vocalAudio: null,
     modeLoopAudio: null,
     bgmAudio: null,
     filesSet: new Set(),
+    filesList: [],
     bgmStartedForPrefix: "",
     preloadedPrefix: "",
     preloadedImages: [],
     preloadDone: 0,
     preloadTotal: 0,
   };
+
+  function themeSimVariantsForMode(mode) {
+    const p = themeSimState.prefix;
+    const out = [];
+    for (let v = 1; v <= 3; v++) {
+      const k = (p + `modes/${mode}/loop_${v}.mp4`).toLowerCase();
+      if (themeSimState.filesSet.has(k)) out.push(v);
+    }
+    return out;
+  }
+
+  function themeSimLoopKeyFor(mode, variant) {
+    const variants = themeSimVariantsForMode(mode);
+    if (variants.length) {
+      const pick = variants.includes(variant) ? variant : variants[0];
+      return themeSimFindFile([`modes/${mode}/loop_${pick}.mp4`, `modes/${mode}/loop.mp4`]);
+    }
+    return themeSimFindFile([`modes/${mode}/loop.mp4`]);
+  }
+
+  function themeSimStartVoiceLoop(mode, variant) {
+    if (themeSimState.voiceTimer) {
+      clearTimeout(themeSimState.voiceTimer);
+      themeSimState.voiceTimer = null;
+    }
+    if (themeSimState.muted) return;
+    const rankAlias = mode === "ranking" ? "rank" : mode;
+    const prefix1 = (themeSimState.prefix + `audio/voice_${mode}_loop_${variant}_`).toLowerCase();
+    const prefix2 = (themeSimState.prefix + `audio/voice_${rankAlias}_loop_${variant}_`).toLowerCase();
+    const prefixAny1 = (themeSimState.prefix + `audio/voice_${mode}_loop_`).toLowerCase();
+    const prefixAny2 = (themeSimState.prefix + `audio/voice_${rankAlias}_loop_`).toLowerCase();
+    let pool = themeSimState.filesList.filter((k) => {
+      const low = k.toLowerCase();
+      return low.startsWith(prefix1) || low.startsWith(prefix2);
+    });
+    if (!pool.length) {
+      pool = themeSimState.filesList.filter((k) => {
+        const low = k.toLowerCase();
+        return low.startsWith(prefixAny1) || low.startsWith(prefixAny2);
+      });
+    }
+    if (!pool.length) return;
+    const playRandom = () => {
+      if (themeSimState.muted) return;
+      const pick = pool[Math.floor(Math.random() * pool.length)];
+      if (themeSimState.vocalAudio) {
+        try { themeSimState.vocalAudio.pause(); } catch (_) {}
+      }
+      try {
+        const a = new Audio(buildAssetUrl(pick));
+        a.volume = 0.78;
+        themeSimState.vocalAudio = a;
+        a.play().catch(() => {});
+      } catch (_) {}
+      themeSimState.voiceTimer = setTimeout(playRandom, 5500);
+    };
+    themeSimState.voiceTimer = setTimeout(playRandom, 450);
+  }
+
+  function themeSimPlayVocal(candidates) {
+    if (themeSimState.muted) return;
+    const key = themeSimFindFile(candidates);
+    if (!key) return;
+    if (themeSimState.vocalAudio) {
+      try { themeSimState.vocalAudio.pause(); } catch (_) {}
+    }
+    try {
+      const a = new Audio(buildAssetUrl(key));
+      a.volume = 0.76;
+      themeSimState.vocalAudio = a;
+      a.play().catch(() => {});
+    } catch (_) {}
+  }
 
   function preloadThemeAssets() {
     const pNorm = themeSimState.prefix;
@@ -2175,14 +2252,12 @@
     for (const m of themeSimState.modes) {
       addKey(themeSimFindFile([`modes/${m}/bg.png`]), true);
       addKey(themeSimFindFile([`modes/${m}/logo.png`]), true);
-      addKey(themeSimFindFile([`modes/${m}/loop.mp4`]), false);
-      addKey(themeSimFindFile([`modes/${m}/out.mp4`]), false);
       const rankAlias = m === "ranking" ? "rank" : m;
       addKey(themeSimFindFile([`audio/se_${m}.ogg`]), false);
       addKey(themeSimFindFile([`audio/se_${m}_out.ogg`]), false);
       addKey(themeSimFindFile([`audio/mode_${m}_loop.ogg`, `audio/mode_${rankAlias}_loop.ogg`]), false);
     }
-    addKey(themeSimFindFile(["audio/se_mode_change.ogg", "Assets/SFX/se_mode_change.ogg"]), false);
+    addKey(themeSimFindFile(["audio/se_mode_change.ogg", "audio/se_transition_01.ogg", "Assets/SFX/se_mode_change.ogg"]), false);
     addKey(themeSimFindFile(["audio/bgm_main.ogg", "Assets/SFX/bgm_main.ogg"]), false);
 
     themeSimState.preloadDone = 0;
@@ -2214,27 +2289,28 @@
       themeSimState.preloadedImages.push(im);
     }
 
-    // Warm stash:// disk & HTTP cache for all audio & mode videos sequentially in small batches
-    if (typeof fetch === "function" && mediaKeys.length) {
-      let idx = 0;
-      const runNext = () => {
-        if (themeSimState.preloadedPrefix !== pNorm || idx >= mediaKeys.length) return;
-        const k = mediaKeys[idx++];
-        fetch(buildAssetUrl(k))
-          .then((r) => (r.ok ? r.arrayBuffer() : null))
-          .catch(() => null)
-          .finally(() => {
-            if (themeSimState.preloadedPrefix !== pNorm) return;
-            themeSimState.preloadDone++;
-            updateBadge();
-            runNext();
-          });
-      };
-      for (let w = 0; w < 3; w++) runNext();
-    } else {
-      themeSimState.preloadDone += mediaKeys.length;
-      updateBadge();
+    // Warm audio elements (videos are already pre-decoded in #themeSimVideoPool with preload="auto")
+    for (const k of mediaKeys) {
+      if (typeof Audio === "undefined") {
+        themeSimState.preloadDone++;
+        continue;
+      }
+      try {
+        const a = new Audio();
+        a.preload = "auto";
+        a.oncanplaythrough = a.onerror = () => {
+          if (themeSimState.preloadedPrefix !== pNorm) return;
+          a.oncanplaythrough = a.onerror = null;
+          themeSimState.preloadDone++;
+          updateBadge();
+        };
+        a.src = buildAssetUrl(k);
+        themeSimState.preloadedImages.push(a);
+      } catch (_) {
+        themeSimState.preloadDone++;
+      }
     }
+    updateBadge();
   }
 
   function stopThemeSimAudio() {
@@ -2242,7 +2318,11 @@
       clearTimeout(themeSimState.transitionTimer);
       themeSimState.transitionTimer = null;
     }
-    for (const k of ["sfxAudio", "modeLoopAudio", "bgmAudio"]) {
+    if (themeSimState.voiceTimer) {
+      clearTimeout(themeSimState.voiceTimer);
+      themeSimState.voiceTimer = null;
+    }
+    for (const k of ["sfxAudio", "vocalAudio", "modeLoopAudio", "bgmAudio"]) {
       if (themeSimState[k]) {
         try { themeSimState[k].pause(); } catch (_) {}
         themeSimState[k] = null;
@@ -2326,9 +2406,9 @@
     const modes = themeSimState.modes;
     if (!modes.length) return;
     const curMode = modes[themeSimState.modeIndex];
-    const video = $("themeSimVideo");
+    const outVid = $("themeSimOutVideo");
     const track = $("themeSimSlideTrack");
-    if (!video) return;
+    if (!outVid) return;
     if (themeSimState.transitionTimer) {
       clearTimeout(themeSimState.transitionTimer);
       themeSimState.transitionTimer = null;
@@ -2336,29 +2416,45 @@
     if (track) track.style.display = "none";
 
     const outKey = themeSimFindFile([`modes/${curMode}/out.mp4`]);
-    const loopKey = themeSimFindFile([`modes/${curMode}/loop.mp4`]);
     themeSimPlaySfx([`audio/se_${curMode}_out.ogg`, `audio/se_${curMode}.ogg`, `Assets/SFX/se_mode_${curMode}.ogg`]);
 
     if (outKey) {
       themeSimState.transitioning = true;
-      video.loop = false;
-      video.src = buildAssetUrl(outKey);
-      const backToLoop = () => {
+      outVid.loop = false;
+      outVid.muted = true;
+      outVid.src = buildAssetUrl(outKey);
+      outVid.classList.add("active");
+      const finishOut = () => {
         themeSimState.transitioning = false;
-        video.onended = null;
-        if (loopKey) {
-          video.src = buildAssetUrl(loopKey);
-          video.loop = true;
-          video.muted = true;
-          video.play().catch(() => {});
-        }
+        outVid.onended = null;
+        outVid.classList.remove("active");
+        try { outVid.pause(); } catch (_) {}
       };
-      video.onended = backToLoop;
-      video.play().catch(backToLoop);
+      outVid.onended = finishOut;
+      outVid.play().catch(finishOut);
       themeSimState.transitionTimer = setTimeout(() => {
-        if (themeSimState.transitioning) backToLoop();
-      }, 3000);
+        if (themeSimState.transitioning) finishOut();
+      }, 3200);
     }
+  }
+
+  function themeSimSwitchVariant(variant) {
+    themeSimState.loopVariant = variant;
+    const modes = themeSimState.modes;
+    if (!modes.length) return;
+    const curMode = modes[themeSimState.modeIndex];
+    const vid = document.querySelector(`.theme-sim-video[data-sim-mode="${curMode}"]`);
+    const key = themeSimLoopKeyFor(curMode, variant);
+    if (vid && key) {
+      vid.src = buildAssetUrl(key);
+      vid.loop = true;
+      vid.muted = true;
+      vid.play().catch(() => {});
+    }
+    document.querySelectorAll("[data-theme-variant]").forEach((b) => {
+      b.classList.toggle("active", Number(b.dataset.themeVariant) === variant);
+    });
+    themeSimStartVoiceLoop(curMode, variant);
   }
 
   function themeSimSwitchMode(targetIndex, dir) {
@@ -2368,15 +2464,20 @@
     if (nextIdx === themeSimState.modeIndex && !themeSimState.transitioning) return;
     const curMode = modes[themeSimState.modeIndex];
     const nextMode = modes[nextIdx];
-    const video = $("themeSimVideo");
+    const pool = $("themeSimVideoPool");
     const track = $("themeSimSlideTrack");
     const slideA = $("themeSimSlideA");
     const slideB = $("themeSimSlideB");
-    if (!video) return;
+    if (!pool) return;
 
     if (themeSimState.transitionTimer) {
       clearTimeout(themeSimState.transitionTimer);
       themeSimState.transitionTimer = null;
+    }
+    const outVid = $("themeSimOutVideo");
+    if (outVid) {
+      outVid.classList.remove("active");
+      try { outVid.pause(); } catch (_) {}
     }
 
     themeSimState.modeIndex = nextIdx;
@@ -2384,18 +2485,21 @@
       btn.classList.toggle("active", Number(btn.dataset.themeModeIdx) === nextIdx);
     });
 
-    // Play left/right mode-change SFX (theme-specific like ez2on se_mode_change.ogg first, then default)
+    // Play theme transition SFX (ez2on/chunithm/ongeki se_mode_change, aurora/s7/tekken se_transition_01, or default)
     themeSimPlaySfx([
       "audio/se_mode_change.ogg",
-      `audio/se_${nextMode}.ogg`,
+      "audio/se_transition_01.ogg",
       "Assets/SFX/se_mode_change.ogg",
     ]);
+    // Also play mode-specific vocal / announcer SFX if present (e.g. Trilogy se_freestyle.ogg etc.)
+    themeSimPlayVocal([`audio/se_${nextMode}.ogg`]);
 
     const curBg = themeSimFindFile([`modes/${curMode}/bg.png`, `modes/${curMode}/preview.webp`]);
     const curLogo = themeSimFindFile([`modes/${curMode}/logo.png`]);
     const nextBg = themeSimFindFile([`modes/${nextMode}/bg.png`, `modes/${nextMode}/preview.webp`]);
     const nextLogo = themeSimFindFile([`modes/${nextMode}/logo.png`]);
-    const nextLoop = themeSimFindFile([`modes/${nextMode}/loop.mp4`]);
+    const curVideo = pool.querySelector(`.theme-sim-video[data-sim-mode="${curMode}"]`);
+    const nextVideo = pool.querySelector(`.theme-sim-video[data-sim-mode="${nextMode}"]`);
 
     const bgA = $("themeSimBgA");
     const bgB = $("themeSimBgB");
@@ -2414,49 +2518,46 @@
       if (slideB) slideB.innerHTML = "";
     };
 
-    const startNextLoop = () => {
+    const activateNextVideo = () => {
       themeSimState.transitioning = false;
-      video.onended = null;
-      video.removeAttribute("poster");
-      if (nextLoop) {
-        const nextUrl = buildAssetUrl(nextLoop);
-        if (video.getAttribute("src") !== nextUrl) {
-          video.src = nextUrl;
+      if (curVideo && curVideo !== nextVideo) {
+        curVideo.classList.remove("active");
+        try { curVideo.pause(); } catch (_) {}
+      }
+      if (nextVideo) {
+        const wantedKey = themeSimLoopKeyFor(nextMode, themeSimState.loopVariant);
+        if (wantedKey && nextVideo.getAttribute("src") !== buildAssetUrl(wantedKey)) {
+          nextVideo.src = buildAssetUrl(wantedKey);
         }
-        video.loop = true;
-        video.muted = true;
-        try { video.currentTime = 0; } catch (_) {}
-
-        let revealed = false;
-        const reveal = () => {
-          if (revealed) return;
-          revealed = true;
+        try { nextVideo.currentTime = 0; } catch (_) {}
+        nextVideo.classList.add("active");
+        nextVideo.play().catch(() => {});
+        if (nextVideo.readyState >= 2) {
           hideSlideOverlay();
-        };
-        if (typeof video.requestVideoFrameCallback === "function") {
-          video.requestVideoFrameCallback(() => reveal());
         } else {
-          video.addEventListener("playing", reveal, { once: true });
+          let done = false;
+          const rev = () => { if (!done) { done = true; hideSlideOverlay(); } };
+          nextVideo.addEventListener("loadeddata", rev, { once: true });
+          nextVideo.addEventListener("playing", rev, { once: true });
+          setTimeout(rev, 700);
         }
-        setTimeout(reveal, 1200);
-        video.play().catch(reveal);
       } else {
         hideSlideOverlay();
       }
       themeSimStartModeLoopAudio(nextMode);
       themeSimStartBgm(nextMode);
+      themeSimStartVoiceLoop(nextMode, themeSimState.loopVariant);
     };
 
-    if (track && slideA && slideB && (curBg || nextBg)) {
+    if (track && slideA && slideB && (curBg || nextBg || curLogo || nextLogo)) {
       themeSimState.transitioning = true;
-      // Pre-load next loop video during the slide so frame 0 plays immediately when slide ends
-      video.removeAttribute("poster");
-      if (nextLoop) {
-        video.pause();
-        video.loop = true;
-        video.muted = true;
-        video.src = buildAssetUrl(nextLoop);
-        video.load();
+      if (nextVideo) {
+        const wantedKey = themeSimLoopKeyFor(nextMode, themeSimState.loopVariant);
+        if (wantedKey && !nextVideo.getAttribute("src")) {
+          nextVideo.src = buildAssetUrl(wantedKey);
+          nextVideo.load();
+        }
+        try { nextVideo.currentTime = 0; } catch (_) {}
       }
       if (bgA && bgB) {
         bgA.style.transition = "none";
@@ -2484,10 +2585,10 @@
       slideA.style.transform = "translateX(0%)";
       slideB.style.transform = dir >= 0 ? "translateX(100%)" : "translateX(-100%)";
       void track.offsetWidth;
-      const curve = "transform 300ms cubic-bezier(0.22, 1, 0.36, 1)";
+      const curve = "transform 280ms cubic-bezier(0.22, 1, 0.36, 1)";
       if (bgA && bgB && nextBg) {
-        bgA.style.transition = "opacity 300ms ease";
-        bgB.style.transition = "opacity 300ms ease";
+        bgA.style.transition = "opacity 280ms ease";
+        bgB.style.transition = "opacity 280ms ease";
         bgA.style.opacity = "0";
         bgB.style.opacity = "1";
       }
@@ -2495,9 +2596,9 @@
       slideB.style.transition = curve;
       slideA.style.transform = dir >= 0 ? "translateX(-100%)" : "translateX(100%)";
       slideB.style.transform = "translateX(0%)";
-      themeSimState.transitionTimer = setTimeout(startNextLoop, 305);
+      themeSimState.transitionTimer = setTimeout(activateNextVideo, 285);
     } else {
-      startNextLoop();
+      activateNextVideo();
     }
   }
 
@@ -2505,16 +2606,28 @@
     const modeOrder = ["freestyle", "online", "mission", "air", "collection", "ranking"];
     const pNorm = prefix.endsWith("/") ? prefix : prefix + "/";
     const fset = new Set();
+    const flist = [];
     for (const f of files || []) {
-      if (f && f.key) fset.add(String(f.key).toLowerCase());
+      if (f && f.key) {
+        const k = String(f.key);
+        fset.add(k.toLowerCase());
+        flist.push(k);
+      }
     }
     for (const l of layers || []) {
-      if (l) fset.add(String(l).toLowerCase());
+      if (l) {
+        const k = String(l);
+        if (!fset.has(k.toLowerCase())) {
+          fset.add(k.toLowerCase());
+          flist.push(k);
+        }
+      }
     }
     const availModes = modeOrder.filter(
       (m) =>
         fset.size === 0 ||
         fset.has((pNorm + `modes/${m}/loop.mp4`).toLowerCase()) ||
+        fset.has((pNorm + `modes/${m}/loop_1.mp4`).toLowerCase()) ||
         fset.has((pNorm + `modes/${m}/bg.png`).toLowerCase())
     );
     const modes = availModes.length ? availModes : ["freestyle"];
@@ -2523,14 +2636,42 @@
       stopThemeSimAudio();
       themeSimState.prefix = pNorm;
       themeSimState.modeIndex = 0;
+      themeSimState.loopVariant = 1;
     }
     themeSimState.modes = modes;
     themeSimState.filesSet = fset;
+    themeSimState.filesList = flist;
     if (themeSimState.modeIndex >= modes.length) themeSimState.modeIndex = 0;
 
     const curMode = modes[themeSimState.modeIndex];
-    const loopKey = themeSimFindFile([`modes/${curMode}/loop.mp4`]);
-    const bgKey = themeSimFindFile([`modes/${curMode}/bg.png`, `modes/${curMode}/preview.webp`]);
+    const videosHtml = modes
+      .map((m, i) => {
+        const lk = themeSimLoopKeyFor(m, themeSimState.loopVariant);
+        const isActive = i === themeSimState.modeIndex;
+        return `<video class="theme-sim-video${isActive ? " active" : ""}" data-sim-mode="${escapeHtml(m)}" ${lk ? `src="${escapeHtml(buildAssetUrl(lk))}"` : ""} preload="auto" ${isActive ? "autoplay" : ""} loop muted playsinline></video>`;
+      })
+      .join("");
+
+    const variants = themeSimVariantsForMode(curMode);
+    const keyBtns = ["4b", "5b", "6b", "8b"].filter((b) =>
+      fset.has((pNorm + `audio/se_${b}.ogg`).toLowerCase())
+    );
+    const extraBtns = [];
+    if (variants.length > 1) {
+      variants.forEach((v) => {
+        extraBtns.push(
+          `<button type="button" class="theme-mode-pill${v === themeSimState.loopVariant ? " active" : ""}" data-theme-variant="${v}">Loop ${v}</button>`
+        );
+      });
+    }
+    keyBtns.forEach((b) => {
+      extraBtns.push(
+        `<button type="button" class="theme-mode-pill" data-theme-keysfx="${b}" title="Play ${b.toUpperCase()} SFX">${b.toUpperCase()}</button>`
+      );
+    });
+    const extraBarHtml = extraBtns.length
+      ? `<div class="theme-sim-extra-bar">${extraBtns.join("")}</div>`
+      : "";
 
     const pillsHtml = modes
       .map(
@@ -2540,7 +2681,10 @@
       .join("");
 
     return `<div class="theme-sim-stage" style="--theme-accent:${escapeHtml(accent)};">
-      <video id="themeSimVideo" class="theme-sim-video" ${loopKey ? `src="${escapeHtml(buildAssetUrl(loopKey))}"` : ""} ${bgKey ? `poster="${escapeHtml(buildAssetUrl(bgKey))}"` : ""} autoplay loop muted playsinline></video>
+      <div id="themeSimVideoPool" class="theme-sim-video-pool">
+        ${videosHtml}
+        <video id="themeSimOutVideo" class="theme-sim-video theme-sim-out-video" muted playsinline></video>
+      </div>
       <div id="themeSimSlideTrack" class="theme-sim-slide-track" style="display:none;">
         <img id="themeSimBgA" class="theme-slide-bg" alt="" />
         <img id="themeSimBgB" class="theme-slide-bg" alt="" />
@@ -2555,6 +2699,7 @@
         <button type="button" class="theme-sim-ctrl" id="btnThemeSimMute" title="Toggle Theme SFX & BGM">${themeSimState.muted ? "🔇 Muted" : "🔊 Audio"}</button>
         <button type="button" class="theme-sim-ctrl" id="btnThemeSimFull" title="Toggle Fullscreen">⛶</button>
       </div>
+      ${extraBarHtml}
       <div class="theme-sim-modes">${pillsHtml}</div>
     </div>`;
   }
@@ -2856,6 +3001,7 @@
       const m = themeSimState.modes[themeSimState.modeIndex];
       themeSimStartBgm(m);
       themeSimStartModeLoopAudio(m);
+      themeSimStartVoiceLoop(m, themeSimState.loopVariant);
       preloadThemeAssets();
     }
   }
@@ -4444,6 +4590,18 @@
         const idx = Number(themeModeBtn.dataset.themeModeIdx);
         const dir = idx >= themeSimState.modeIndex ? 1 : -1;
         themeSimSwitchMode(idx, dir);
+        return;
+      }
+
+      const themeVarBtn = e.target.closest("[data-theme-variant]");
+      if (themeVarBtn) {
+        themeSimSwitchVariant(Number(themeVarBtn.dataset.themeVariant) || 1);
+        return;
+      }
+
+      const themeKeySfx = e.target.closest("[data-theme-keysfx]");
+      if (themeKeySfx) {
+        themeSimPlayVocal([`audio/se_${themeKeySfx.dataset.themeKeysfx}.ogg`]);
         return;
       }
 
