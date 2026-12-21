@@ -2066,8 +2066,8 @@
     if (ptype === "video") {
       const v = layers.find((k) => /\.(mp4|webm)$/i.test(k)) || layers[0];
       if (isInsp) {
-        return `<div class="asset-stage-single">
-          <video src="${escapeHtml(buildAssetUrl(v))}" autoplay loop controls playsinline style="width:100%;height:100%;object-fit:contain;"></video>
+        return `<div class="asset-stage-single" style="padding:0;">
+          <video id="inspOutgameVideo" src="${escapeHtml(buildAssetUrl(v))}" autoplay loop controls playsinline style="width:100%;height:100%;object-fit:contain;background:#000;"></video>
         </div>`;
       }
       return `<div class="asset-stage-empty"><span>OUTGAME BGA</span><span style="color:${escapeHtml(accent)};font-family:var(--font-mono);">MP4</span></div>`;
@@ -2146,8 +2146,10 @@
     transitionTimer: null,
     muted: false,
     sfxAudio: null,
+    modeLoopAudio: null,
     bgmAudio: null,
     filesSet: new Set(),
+    bgmStartedForPrefix: "",
   };
 
   function stopThemeSimAudio() {
@@ -2155,21 +2157,21 @@
       clearTimeout(themeSimState.transitionTimer);
       themeSimState.transitionTimer = null;
     }
-    if (themeSimState.sfxAudio) {
-      try { themeSimState.sfxAudio.pause(); } catch (_) {}
-      themeSimState.sfxAudio = null;
-    }
-    if (themeSimState.bgmAudio) {
-      try { themeSimState.bgmAudio.pause(); } catch (_) {}
-      themeSimState.bgmAudio = null;
+    for (const k of ["sfxAudio", "modeLoopAudio", "bgmAudio"]) {
+      if (themeSimState[k]) {
+        try { themeSimState[k].pause(); } catch (_) {}
+        themeSimState[k] = null;
+      }
     }
     themeSimState.transitioning = false;
+    themeSimState.bgmStartedForPrefix = "";
   }
 
-  function themeSimFindFile(suffixes) {
+  function themeSimFindFile(candidates) {
     const p = themeSimState.prefix;
-    for (const suf of suffixes) {
-      const full = p + suf;
+    for (const c of candidates) {
+      const full = c.startsWith("Assets/") ? c : p + c;
+      if (c.startsWith("Assets/SFX/")) return full;
       if (themeSimState.filesSet.size === 0 || themeSimState.filesSet.has(full.toLowerCase())) {
         return full;
       }
@@ -2186,27 +2188,88 @@
     }
     try {
       const a = new Audio(buildAssetUrl(key));
-      a.volume = 0.7;
+      a.volume = 0.72;
       themeSimState.sfxAudio = a;
       a.play().catch(() => {});
     } catch (_) {}
   }
 
+  function themeSimStartModeLoopAudio(mode) {
+    if (themeSimState.modeLoopAudio) {
+      try { themeSimState.modeLoopAudio.pause(); } catch (_) {}
+      themeSimState.modeLoopAudio = null;
+    }
+    if (themeSimState.muted) return;
+    const rankAlias = mode === "ranking" ? "rank" : mode;
+    const key = themeSimFindFile([`audio/mode_${mode}_loop.ogg`, `audio/mode_${rankAlias}_loop.ogg`]);
+    if (!key) return;
+    try {
+      const a = new Audio(buildAssetUrl(key));
+      a.loop = true;
+      a.volume = 0.45;
+      themeSimState.modeLoopAudio = a;
+      a.play().catch(() => {});
+    } catch (_) {}
+  }
+
   function themeSimStartBgm(mode) {
+    if (themeSimState.muted) return;
+    const key = themeSimFindFile(["audio/bgm_main.ogg", `audio/bgm_${mode}.ogg`, "Assets/SFX/bgm_main.ogg"]);
+    if (!key) return;
+    if (themeSimState.bgmAudio && themeSimState.bgmStartedForPrefix === themeSimState.prefix && !themeSimState.bgmAudio.paused) {
+      return;
+    }
     if (themeSimState.bgmAudio) {
       try { themeSimState.bgmAudio.pause(); } catch (_) {}
       themeSimState.bgmAudio = null;
     }
-    if (themeSimState.muted) return;
-    const key = themeSimFindFile([`audio/bgm_${mode}.ogg`, "audio/bgm_main.ogg"]);
-    if (!key) return;
     try {
       const a = new Audio(buildAssetUrl(key));
       a.loop = true;
       a.volume = 0.35;
       themeSimState.bgmAudio = a;
+      themeSimState.bgmStartedForPrefix = themeSimState.prefix;
       a.play().catch(() => {});
     } catch (_) {}
+  }
+
+  function themeSimPlayOut() {
+    const modes = themeSimState.modes;
+    if (!modes.length) return;
+    const curMode = modes[themeSimState.modeIndex];
+    const video = $("themeSimVideo");
+    const track = $("themeSimSlideTrack");
+    if (!video) return;
+    if (themeSimState.transitionTimer) {
+      clearTimeout(themeSimState.transitionTimer);
+      themeSimState.transitionTimer = null;
+    }
+    if (track) track.style.display = "none";
+
+    const outKey = themeSimFindFile([`modes/${curMode}/out.mp4`]);
+    const loopKey = themeSimFindFile([`modes/${curMode}/loop.mp4`]);
+    themeSimPlaySfx([`audio/se_${curMode}_out.ogg`, `audio/se_${curMode}.ogg`, `Assets/SFX/se_mode_${curMode}.ogg`]);
+
+    if (outKey) {
+      themeSimState.transitioning = true;
+      video.loop = false;
+      video.src = buildAssetUrl(outKey);
+      const backToLoop = () => {
+        themeSimState.transitioning = false;
+        video.onended = null;
+        if (loopKey) {
+          video.src = buildAssetUrl(loopKey);
+          video.loop = true;
+          video.muted = true;
+          video.play().catch(() => {});
+        }
+      };
+      video.onended = backToLoop;
+      video.play().catch(backToLoop);
+      themeSimState.transitionTimer = setTimeout(() => {
+        if (themeSimState.transitioning) backToLoop();
+      }, 3000);
+    }
   }
 
   function themeSimSwitchMode(targetIndex, dir) {
@@ -2217,7 +2280,9 @@
     const curMode = modes[themeSimState.modeIndex];
     const nextMode = modes[nextIdx];
     const video = $("themeSimVideo");
-    const logo = $("themeSimLogo");
+    const track = $("themeSimSlideTrack");
+    const slideA = $("themeSimSlideA");
+    const slideB = $("themeSimSlideB");
     if (!video) return;
 
     if (themeSimState.transitionTimer) {
@@ -2225,59 +2290,64 @@
       themeSimState.transitionTimer = null;
     }
 
-    const enterNext = () => {
-      themeSimState.transitioning = false;
-      themeSimState.modeIndex = nextIdx;
-      const loopKey = themeSimFindFile([`modes/${nextMode}/loop.mp4`]);
-      const bgKey = themeSimFindFile([`modes/${nextMode}/bg.png`, `modes/${nextMode}/preview.webp`]);
-      const logoKey = themeSimFindFile([`modes/${nextMode}/logo.png`]);
+    themeSimState.modeIndex = nextIdx;
+    document.querySelectorAll("[data-theme-mode-idx]").forEach((btn) => {
+      btn.classList.toggle("active", Number(btn.dataset.themeModeIdx) === nextIdx);
+    });
 
+    // Play left/right mode-change SFX (theme-specific like ez2on se_mode_change.ogg first, then default)
+    themeSimPlaySfx([
+      "audio/se_mode_change.ogg",
+      `audio/se_${nextMode}.ogg`,
+      "Assets/SFX/se_mode_change.ogg",
+    ]);
+
+    const curBg = themeSimFindFile([`modes/${curMode}/bg.png`, `modes/${curMode}/preview.webp`]);
+    const curLogo = themeSimFindFile([`modes/${curMode}/logo.png`]);
+    const nextBg = themeSimFindFile([`modes/${nextMode}/bg.png`, `modes/${nextMode}/preview.webp`]);
+    const nextLogo = themeSimFindFile([`modes/${nextMode}/logo.png`]);
+    const nextLoop = themeSimFindFile([`modes/${nextMode}/loop.mp4`]);
+
+    const fillPanel = (el, bgKey, logoKey) => {
+      if (!el) return;
+      el.innerHTML =
+        (bgKey ? `<img class="theme-slide-bg" src="${escapeHtml(buildAssetUrl(bgKey))}" alt="" />` : "") +
+        (logoKey ? `<img class="theme-slide-logo" src="${escapeHtml(buildAssetUrl(logoKey))}" alt="" />` : "");
+    };
+
+    const startNextLoop = () => {
+      themeSimState.transitioning = false;
+      if (track) track.style.display = "none";
       video.onended = null;
-      if (loopKey) {
-        video.src = buildAssetUrl(loopKey);
+      if (nextLoop) {
+        video.src = buildAssetUrl(nextLoop);
         video.loop = true;
         video.muted = true;
         video.play().catch(() => {});
       }
-      if (bgKey) {
-        video.poster = buildAssetUrl(bgKey);
-      }
-      if (logo) {
-        if (logoKey) {
-          logo.style.display = "block";
-          logo.classList.remove("slide-out-left", "slide-out-right", "slide-in-left", "slide-in-right");
-          logo.src = buildAssetUrl(logoKey);
-          void logo.offsetWidth;
-          logo.classList.add(dir >= 0 ? "slide-in-right" : "slide-in-left");
-        } else {
-          logo.style.display = "none";
-        }
-      }
-      document.querySelectorAll("[data-theme-mode-idx]").forEach((btn) => {
-        btn.classList.toggle("active", Number(btn.dataset.themeModeIdx) === nextIdx);
-      });
-      themeSimPlaySfx([`audio/se_${nextMode}.ogg`]);
+      if (nextBg) video.poster = buildAssetUrl(nextBg);
+      themeSimStartModeLoopAudio(nextMode);
       themeSimStartBgm(nextMode);
     };
 
-    const outKey = themeSimFindFile([`modes/${curMode}/out.mp4`]);
-    themeSimPlaySfx([`audio/se_${curMode}_out.ogg`]);
-    if (logo) {
-      logo.classList.remove("slide-in-left", "slide-in-right", "slide-out-left", "slide-out-right");
-      logo.classList.add(dir >= 0 ? "slide-out-left" : "slide-out-right");
-    }
-
-    if (outKey) {
+    if (track && slideA && slideB && (curBg || nextBg)) {
       themeSimState.transitioning = true;
-      video.loop = false;
-      video.src = buildAssetUrl(outKey);
-      video.onended = () => enterNext();
-      video.play().catch(() => enterNext());
-      themeSimState.transitionTimer = setTimeout(() => {
-        if (themeSimState.transitioning) enterNext();
-      }, 2200);
+      fillPanel(slideA, curBg, curLogo);
+      fillPanel(slideB, nextBg, nextLogo);
+      track.style.display = "block";
+      slideA.style.transition = "none";
+      slideB.style.transition = "none";
+      slideA.style.transform = "translateX(0%)";
+      slideB.style.transform = dir >= 0 ? "translateX(100%)" : "translateX(-100%)";
+      void track.offsetWidth;
+      const curve = "transform 380ms cubic-bezier(0.22, 1, 0.36, 1)";
+      slideA.style.transition = curve;
+      slideB.style.transition = curve;
+      slideA.style.transform = dir >= 0 ? "translateX(-100%)" : "translateX(100%)";
+      slideB.style.transform = "translateX(0%)";
+      themeSimState.transitionTimer = setTimeout(startNextLoop, 390);
     } else {
-      enterNext();
+      startNextLoop();
     }
   }
 
@@ -2311,7 +2381,6 @@
     const curMode = modes[themeSimState.modeIndex];
     const loopKey = themeSimFindFile([`modes/${curMode}/loop.mp4`]);
     const bgKey = themeSimFindFile([`modes/${curMode}/bg.png`, `modes/${curMode}/preview.webp`]);
-    const logoKey = themeSimFindFile([`modes/${curMode}/logo.png`]);
 
     const pillsHtml = modes
       .map(
@@ -2322,10 +2391,16 @@
 
     return `<div class="theme-sim-stage" style="--theme-accent:${escapeHtml(accent)};">
       <video id="themeSimVideo" class="theme-sim-video" ${loopKey ? `src="${escapeHtml(buildAssetUrl(loopKey))}"` : ""} ${bgKey ? `poster="${escapeHtml(buildAssetUrl(bgKey))}"` : ""} autoplay loop muted playsinline></video>
-      ${logoKey ? `<img id="themeSimLogo" class="theme-sim-logo" src="${escapeHtml(buildAssetUrl(logoKey))}" alt="${escapeHtml(title)}" />` : `<img id="themeSimLogo" class="theme-sim-logo" style="display:none;" alt="" />`}
+      <div id="themeSimSlideTrack" class="theme-sim-slide-track" style="display:none;">
+        <div id="themeSimSlideA" class="theme-sim-slide-panel"></div>
+        <div id="themeSimSlideB" class="theme-sim-slide-panel"></div>
+      </div>
       <button type="button" class="theme-sim-nav left" data-theme-dir="-1" title="Previous mode (Left)">◀</button>
       <button type="button" class="theme-sim-nav right" data-theme-dir="1" title="Next mode (Right)">▶</button>
-      <button type="button" class="theme-sim-mute" id="btnThemeSimMute" title="Toggle Theme SFX & BGM">${themeSimState.muted ? "🔇 Muted" : "🔊 Audio"}</button>
+      <div class="theme-sim-top-controls">
+        <button type="button" class="theme-sim-ctrl" id="btnThemeSimOut" title="Play mode Out transition (out.mp4 + *_out.ogg)">Out</button>
+        <button type="button" class="theme-sim-ctrl" id="btnThemeSimMute" title="Toggle Theme SFX & BGM">${themeSimState.muted ? "🔇 Muted" : "🔊 Audio"}</button>
+      </div>
       <div class="theme-sim-modes">${pillsHtml}</div>
     </div>`;
   }
@@ -2560,7 +2635,7 @@
             })}
           </div>`;
       const audioHtml = insp.previewAudioKey
-        ? `<audio controls preload="none" src="${escapeHtml(buildAssetUrl(insp.previewAudioKey))}" style="width:100%;height:32px;margin-top:8px;"></audio>`
+        ? `<audio id="inspGearAudio" controls autoplay loop src="${escapeHtml(buildAssetUrl(insp.previewAudioKey))}" style="width:100%;height:32px;margin-top:8px;"></audio>`
         : "";
 
       const animMeta = insp.gearAnimations;
@@ -2622,6 +2697,11 @@
       startBuiltGearAnimation(insp.gearAnimations);
     } else {
       stopBuiltGearAnimation();
+    }
+    if (insp.kind === "gear" && insp.previewType === "ui_theme_interactive" && themeSimState.modes.length) {
+      const m = themeSimState.modes[themeSimState.modeIndex];
+      themeSimStartBgm(m);
+      themeSimStartModeLoopAudio(m);
     }
   }
 
@@ -3366,7 +3446,6 @@
       "Technika Skins",
       "Technika Themes",
       "UI Themes",
-      "Mode Themes",
       "Outgame BGAs",
       "SFX & Audio",
       "DLC In-Game Gears",
@@ -4213,6 +4292,11 @@
         return;
       }
 
+      if (e.target.closest("#btnThemeSimOut")) {
+        themeSimPlayOut();
+        return;
+      }
+
       if (e.target.closest("#btnThemeSimMute")) {
         themeSimState.muted = !themeSimState.muted;
         const b = $("btnThemeSimMute");
@@ -4220,7 +4304,9 @@
         if (themeSimState.muted) {
           stopThemeSimAudio();
         } else if (themeSimState.modes.length) {
-          themeSimStartBgm(themeSimState.modes[themeSimState.modeIndex]);
+          const m = themeSimState.modes[themeSimState.modeIndex];
+          themeSimStartBgm(m);
+          themeSimStartModeLoopAudio(m);
         }
         return;
       }

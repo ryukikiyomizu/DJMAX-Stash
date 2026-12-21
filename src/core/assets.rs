@@ -276,6 +276,8 @@ struct RawLocalAssetItem {
     preview_type: String,
     #[serde(default, rename = "previewLayers", alias = "preview_layers")]
     preview_layers: Vec<String>,
+    #[serde(default, rename = "previewAudioKey", alias = "preview_audio_key")]
+    preview_audio_key: Option<String>,
 }
 
 fn local_asset_key(cfg: &Config, rel: &str) -> String {
@@ -454,6 +456,11 @@ pub async fn load_gears_assets(
                             .filter(|s| !s.trim().is_empty())
                             .map(|k| local_asset_key(cfg, k))
                             .collect();
+                        let preview_audio_key = raw
+                            .preview_audio_key
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                            .map(|k| local_asset_key(cfg, k));
                         let local_status = inspect_folder(browser, output_dir, &prefix, None);
 
                         entries.push(GearAssetEntry {
@@ -466,7 +473,7 @@ pub async fn load_gears_assets(
                             thumbnail_key,
                             preview_type: raw.preview_type,
                             preview_layers,
-                            preview_audio_key: None,
+                            preview_audio_key,
                             files: Vec::new(),
                             local_status,
                         });
